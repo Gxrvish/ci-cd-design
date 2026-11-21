@@ -1,5 +1,5 @@
-// Package agent runs one node's apps. Every 2 s it reads the node's desired state, makes Docker match it, and
-// reports what it sees (ADR-0005): the control plane decides, the agent acts and reports facts.
+// Package agent runs one node's apps. Every 2 s it reads the node's desired state, makes Docker match it, checks
+// the apps' health and reports what it sees (ADR-0005): the control plane decides, the agent acts and reports facts.
 //
 // It keeps nothing on disk. After a restart, the label on each container tells it which deployment the container
 // runs, so it continues from what is there, like a Kubernetes controller.
@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strconv"
 	"time"
@@ -22,8 +23,10 @@ import (
 const Label = "cloudforge.deployment"
 
 const (
-	interval      = 2 * time.Second // a round every 2 s (contracts/v1.yaml)
-	networkPrefix = "cf-env-"       // the agent's networks, one per environment (ADR-0010)
+	interval      = 2 * time.Second   // a round, and a health check, every 2 s (contracts/v1.yaml)
+	inARow        = 3                 // 3 good answers in a row make an app healthy; then 3 bad ones unhealthy
+	startWindow   = 120 * time.Second // an app that isn't healthy by then is unhealthy
+	networkPrefix = "cf-env-"         // the agent's networks, one per environment (ADR-0010)
 )
 
 // API is the part of the node API that the agent calls. *api.Client has these methods.
@@ -47,7 +50,10 @@ type Docker interface {
 type Agent struct {
 	API    API
 	Docker Docker
-	Login  docker.Auth // the registry login for pulls
+	Login  docker.Auth                                // the registry login for pulls
+	Probe  func(ctx context.Context, url string) bool // one health check: Probe, or a fake in tests
+
+	histories map[int64]*history // the health checks of each running deployment, by its id
 }
 
 // Run does a round every 2 s until ctx is cancelled. A refused credential (401) stops it with an error. Any other
@@ -69,8 +75,11 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 }
 
-// round reads the desired state, makes Docker match it, and reports, in the contract's order.
+// round reads the desired state, makes Docker match it, checks health, and reports, in the contract's order.
 func (a *Agent) round(ctx context.Context) error {
+	if a.histories == nil {
+		a.histories = map[int64]*history{}
+	}
 	desired, err := a.API.Desired(ctx)
 	if err != nil {
 		return err
@@ -121,13 +130,13 @@ func (a *Agent) keepListed(ctx context.Context, listed []api.Deployment) (map[in
 		if err := a.Docker.Remove(ctx, c.ID); err != nil {
 			return nil, err
 		}
+		delete(a.histories, id)
 		slog.Info("container removed", "deployment", id)
 	}
 	return kept, nil
 }
 
-// observe starts the deployment's container if it has none, or reports the one it has. c is empty when there is
-// none. Without health checks yet, a running container is reported as starting.
+// observe starts the deployment's container if it has none, or checks the one it has. c is empty when there is none.
 func (a *Agent) observe(ctx context.Context, d api.Deployment, c docker.Container) api.Observation {
 	switch {
 	case c.ID == "":
@@ -135,10 +144,19 @@ func (a *Agent) observe(ctx context.Context, d api.Deployment, c docker.Containe
 			slog.Warn("start failed", "deployment", d.ID, "error", err)
 			return api.Observation{ID: d.ID, Health: "exited", Detail: err.Error()}
 		}
+		a.histories[d.ID] = &history{since: time.Now()}
+		return api.Observation{ID: d.ID, Health: "starting"}
 	case c.State != "running":
 		return api.Observation{ID: d.ID, Health: "exited", Detail: c.Status}
 	}
-	return api.Observation{ID: d.ID, Health: "starting"}
+	h := a.histories[d.ID]
+	if h == nil { // the agent restarted while the container ran: its checks start over
+		h = &history{since: time.Now()}
+		a.histories[d.ID] = h
+	}
+	ip := c.NetworkSettings.Networks[d.Network].IPAddress
+	h.record(a.Probe(ctx, fmt.Sprintf("http://%s:%d%s", ip, d.Port, d.HealthPath)))
+	return api.Observation{ID: d.ID, Health: h.health(time.Now())}
 }
 
 // start pulls the deployment's image by digest, and runs it as cf-d<id> with PORT set.
@@ -161,4 +179,54 @@ func (a *Agent) start(ctx context.Context, d api.Deployment) error {
 		Memory:  d.Limits.MemoryBytes,
 		Pids:    d.Limits.Pids,
 	})
+}
+
+// history holds one container's health checks since the agent started it, or first saw it running.
+type history struct {
+	since      time.Time
+	good, bad  int  // answers in a row
+	wasHealthy bool // it had 3 good answers in a row once
+}
+
+func (h *history) record(good bool) {
+	if good {
+		h.good, h.bad = h.good+1, 0
+	} else {
+		h.good, h.bad = 0, h.bad+1
+	}
+	h.wasHealthy = h.wasHealthy || h.good >= inARow
+}
+
+// health is the container's health, as contracts/v1.yaml defines it (DeploymentObservation).
+func (h *history) health(now time.Time) string {
+	switch {
+	case h.wasHealthy && h.bad >= inARow, !h.wasHealthy && now.Sub(h.since) > startWindow: // a comma means "or"
+		return "unhealthy"
+	case h.wasHealthy:
+		return "healthy"
+	default:
+		return "starting"
+	}
+}
+
+// probeClient follows no redirect: a 3xx answer is good anyway, and following one would let a hostile app send
+// the agent, which runs as root on the host's network, to any address. Each check opens a new connection.
+var probeClient = &http.Client{
+	Transport:     &http.Transport{DisableKeepAlives: true}, // and no proxy from the environment
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	Timeout:       2 * time.Second,
+}
+
+// Probe is one health check: GET url, within 2 s. A 2xx or 3xx answer is good (contracts/v1.yaml).
+func Probe(ctx context.Context, url string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := probeClient.Do(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode < 400
 }

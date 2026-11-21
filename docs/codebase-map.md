@@ -1,6 +1,6 @@
 # Codebase map
 
-The code that exists today: what it does, how it runs, and where to look. Updated 2026-11-21, after M1 slice 4b-1.
+The code that exists today: what it does, how it runs, and where to look. Updated 2026-11-21, after M1 slice 4b-2.
 
 - This page covers only the code that exists. The full design is in `docs/architecture/overview.md`.
 - Update this page in the same delivery whenever a component, a flow or a file's role changes (CLAUDE.md).
@@ -14,8 +14,8 @@ CloudForge turns a Git commit into a running app with a URL. Three programs shar
    records: which builds exist, which runner builds which job, how each one ended. It never runs repository code.
 2. **The runner** (Go, `cfnode/`): fetches one commit, builds it into an image with buildkitd, and pushes the
    image to the registry. Untrusted repository code runs only in buildkitd's sandbox.
-3. **The agent** (Go, same binary, slices 4b and 4c): starts the image as a container and routes a hostname to
-   it. Its API is built (4a).
+3. **The agent** (Go, same binary): starts the image as a container and checks its health (slice 4b), and
+   routes a hostname to it (slice 4c).
 
 Runners and agents call the control plane; it never calls them (ADR-0002, ADR-0005). GitLab Runner works the
 same way: it polls its server for jobs (`[SOURCE]` in ADR-0002). Pulling needs no inbound connection to the
@@ -39,7 +39,7 @@ build machines, so they can sit behind NAT or a firewall.
                  ├─ build.Checkout: fetch one commit ◀── Gitea, the local Git host
                  └─ build.Image ──▶ buildkitd ──▶ registry
                                                      │
-           cfnode agent: runs the image at a URL ◀───┘        slices 4b and 4c
+           cfnode agent: runs the image ◀────────────┘        slice 4b; its URL: 4c
 ```
 
 ## 2. What happens when it runs
@@ -104,7 +104,7 @@ because there is no ORM (ADR-0014).
 - A succeeded call 9 also deploys (D1, `deployments.deploy`): the environment's live deployment stops, and a new
   one waits, pending, on the node whose agent polled last. Nothing deploys before a node registers:
   `POST /api/node-tokens`, then `POST /v1/nodes/register` (by `make register` from slice 4c).
-- Calls 10 and 11 come from the agent (slice 4b). Until then, Postman or curl can make them.
+- Calls 10 and 11 come from the agent, every 2 s (flow F). Postman or curl can make them too.
 
 ### Flow D: inside the runner
 
@@ -122,6 +122,20 @@ because there is no ORM (ADR-0014).
    which it also writes into the log. It sends the completion again until an answer arrives.
 7. Two cases end without a completion: the API refuses a log chunk (fenced), or the runner is stopping. The
    attempt is dropped, and its job stays `running` until M2's leases (`docs/stubs.md`).
+
+### Flow F: inside the agent
+
+1. `cfnode agent` (`cmd/cfnode/main.go`, `runAgent`) reads its settings and secret files, and calls `Agent.Run`:
+   a round every 2 s, until Ctrl-C or `docker stop`. A refused credential (401) stops it.
+2. A round reads the desired state (`api.Client.Desired`), creates the missing `cf-env-<id>` networks, and removes
+   every labeled container that no deployment lists.
+3. A listed deployment without a container is pulled by digest and run as `cf-d<id>` (`docker.Client.Run`, with
+   ADR-0012's flags). One that runs gets one health check: `GET http://<its IP>:<port><health_path>`, at most
+   2 s, redirects not followed.
+4. 3 good answers in a row make it healthy. Not healthy within 120 s, or 3 bad answers in a row after it was,
+   make it unhealthy. Not running, or failed to start: exited, with Docker's words.
+5. Unlisted `cf-env-*` networks go once empty, and the round reports what it saw (`api.Client.Observe`). Nothing
+   is kept on disk: after a restart, each container's label says which deployment it runs.
 
 ### Flow E: `make test`
 
@@ -161,12 +175,14 @@ For each important file: what it owns, what it talks to, why it is built this wa
 | `internal/api/claim.go` | the claim's JSON types, `ErrUnauthorized` | `runner`, `build` | mirrors `node_api.Claim`: change both, and `contracts/v1.yaml` | the contract changes |
 | `internal/api/client.go`, with `client_test.go` | `Client`: register, claim, logs, complete; `ErrFenced`, `ErrRejected` | the API, over HTTP | one `post` helper for all calls; a refusal wraps an error value that `errors.Is` finds | a call fails, or the API's answer surprises you |
 | `internal/runner/logs.go`, with `logs_test.go` | `Log`: build output as numbered chunks; `retry` | `api.Client.AppendLog`, through a `send` function | ADR-0006: once per second, at most 64 KiB, a failed chunk sent again unchanged | a log is missing, cut wrongly, or late |
-| `cmd/cfnode/main.go` | the program: `cfnode runner` and `cfnode register`; settings, secret files, stop signals | every package below | the one place that knows all the parts; the packages don't know each other's settings | the runner won't start, or a setting is missing |
+| `cmd/cfnode/main.go` | the program: `cfnode runner`, `cfnode agent` and `cfnode register`; settings, secret files, stop signals | every package below | the one place that knows all the parts; the packages don't know each other's settings | the runner won't start, or a setting is missing |
 | `internal/runner/execute.go`, with `execute_test.go` | `Builder`: one job from checkout to complete; the time limit; the failure reasons | `build` (as two function fields), `api.Client`, `Log` | the engine is passed in, so the tests need neither Git nor buildkitd | a build ends with the wrong result, or never ends |
 | `internal/runner/loop.go` | the claim loop: slots, polling with jitter, backoff, stop | `api.Client` as its `Claimer`, `Builder` as its `Executor` | `Claimer` and `Executor` are interfaces, so tests use fakes | a runner claims too much or too little, or won't stop |
 | `internal/runner/loop_test.go` | 6 acceptance tests on a fake clock | `loop.go` | a minute of polling takes milliseconds | you change the loop |
 | `internal/build/build.go` | `Checkout`, `Login`, `Image` | git, buildkitd (Unix socket), the registry through buildkitd | the runner talks to buildkitd only, never to Docker (ADR-0008) | a checkout, build or push fails |
 | `internal/build/build_test.go` | checkout tests; the BuildKit test | `build.go`; buildkitd and the registry | the BuildKit test needs the stack, so `make test` runs it | you change the build engine |
+| `internal/api/node.go` | the agent's messages: desired state, report; `Desired`, `Observe` | `agent` | mirrors `deployments.py`: change both, and `contracts/v1.yaml` | the contract changes |
+| `internal/agent/agent.go`, with `agent_test.go` | `Agent`: the round, the health rules, `Probe` | `api.Client`, `docker.Client`, both behind interfaces | the control plane decides, the agent acts and reports facts (ADR-0005) | an app doesn't start, or its health is wrong |
 | `internal/docker/docker.go`, with `docker_test.go` | the agent's Docker client: pull, run, list, remove; networks | dockerd, over `/var/run/docker.sock` | plain HTTP with the standard library, no SDK (M1 plan); `Run` is the one place that applies ADR-0012's flags | a container won't start, or runs with the wrong flags |
 
 `go.mod` names the module `cloudforge/cfnode` and pins BuildKit v0.34.2. `Dockerfile` is the runner's image:
@@ -219,6 +235,8 @@ registration_token ──spent by──▶ runner ◀───────┘ jo
 | Dropped attempt | an attempt that ends without a completion: it was fenced, or its runner is stopping | `Builder.run` |
 | Function value | a struct field that holds a function, like a Python attribute that holds a callable | `Builder.Checkout`, `Builder.Image` |
 | Docker Engine API | the daemon's HTTP API on a Unix socket; the `docker` command is one of its clients | `internal/docker` |
+| Round | one pass of a control loop: read what should be, look at what is, fix the difference, report | `Agent.round` |
+| Health check | an HTTP request to the app; 3 good answers in a row make it healthy | `agent.history`, `agent.Probe` |
 | Desired state | what a node should run, written by the control plane; the agent makes Docker and Nginx match it | `deployments.desired_state` |
 | Generation | the version of a node's desired state, +1 at each change; a report names the one it answers | `node.desired_generation` |
 
@@ -237,7 +255,8 @@ registration_token ──spent by──▶ runner ◀───────┘ jo
 | a build fails | its log ends with a `[CloudForge: ...]` line: the step, and git's or BuildKit's own error |
 | a push gets 401 | `docker compose logs buildkitd`; `Login.Host` must match the registry in the image name |
 | a succeeded build has no deployment | `deployments.deploy`: no node registered, a development environment, or an untrusted build |
-| a deployment stays pending | no agent reports yet (slice 4b), or its reports name an old generation |
+| a deployment stays pending | the agent's log (`docker logs` of its container): "start failed" says why. Or its reports name an old generation |
+| an app's container keeps restarting | its process exits: `docker logs cf-d<id>`. Docker restarts it; the agent only reports it |
 
 ## 7. Status
 
@@ -246,9 +265,10 @@ registration_token ──spent by──▶ runner ◀───────┘ jo
   - the runner (slice 3): claim loop, build engine, API client, log upload, executor, and the `cfnode` program
     in its container. A commit pushed to Gitea builds end to end;
   - deployments in the API (slice 4a): a succeeded build creates one, a node reads it, its agent's report makes
-    it live.
+    it live;
+  - the agent (slice 4b): it runs each node's apps, hardened, and checks their health.
 - **Next:**
-  - slices 4b and 4c: the agent, and Nginx routes for apps;
+  - slice 4c: Nginx routes for apps, and the agent in Compose;
   - slice 5: `make demo`.
 - **Shortcuts:** `docs/stubs.md` lists every one, with the milestone that replaces it.
 - **Later milestones:** `docs/milestone-plan.md`.

@@ -9,7 +9,7 @@
   - 3c-1 (2026-11-08): the runner's API client and its log upload;
   - 2026-11-08, between 3c-1 and 3c-2: seed data moved out of the migrations (you asked);
   - 3c-2 (2026-11-14): the executor, the `cfnode` program and its container, `make register` and Gitea. A commit pushed to Gitea now builds end to end;
-  - slice 4, the agent and app routes, in three parts: 4a (2026-11-21) deployments in the API: a succeeded build creates one, a node reads it, its agent's report makes it live; 4b, the agent, in two commits: 4b-1 (2026-11-21) its Docker client, 4b-2 the agent loop: next; 4c, Nginx routes and Compose.
+  - slice 4, the agent and app routes, in three parts: 4a (2026-11-21) deployments in the API: a succeeded build creates one, a node reads it, its agent's report makes it live; 4b, the agent, in two commits (2026-11-21): 4b-1 its Docker client, 4b-2 the agent loop; 4c, Nginx routes and the agent in Compose: next.
 - M0: done 2026-11-06 (gates, lab, `docs/learning-log.md`). Its explain-back was skipped; the questions stay in the lab sheet.
 - Gate A (research): approved 2026-11-05. Report: `docs/research/gate-a.md`.
 - Gate B (architecture): approved 2026-11-06, all 3 parts. The part 3 amendments to earlier documents are applied.
@@ -138,6 +138,13 @@
   - D1 and agent reports lock the node's row first, so they never interleave. The desired state is read in one snapshot (REPEATABLE READ), so its generation matches its contents;
   - each project gets its hostname `<slug>.cloudforge.localhost` (a `domain` row) when it is created;
   - `[RAN]` a real build deployed on a hand-registered node `demo-4a`; a hand report made it live, with its route; 14 planted bugs, each caught by a test.
+- 2026-11-21: M1 slice 4b-2, the agent loop (`cfnode agent`, `cfnode/internal/agent`):
+  - a round every 2 s, in the contract's order: desired state, networks, containers, health checks, report. Nothing on disk: the containers' labels say what runs;
+  - health: 3 good answers in a row, healthy; not healthy within 120 s, or 3 bad answers after it was, unhealthy. Probes follow no redirect: a hostile app could otherwise point the agent, root on the host's network, anywhere;
+  - a new registry account `agent`, for pulls (`secrets/registry_agent`, `make init`). The registry reads its password file at start: `make down`, then `make up`;
+  - `[RAN]` the agent in a container by hand (host network, the Docker socket, node `demo-4a`): a push to Gitea, then a build, went live 6 s after the build (3 health checks); a deployment with a made-up digest failed with the registry's "manifest unknown"; `docker stop` took 0.1 s, exit code 0, and the apps kept running; a container removed by hand came back;
+  - the live run found that `USER 10001` runs in group 0, root's group. Fixed: a missing group becomes the uid, and group 0 is refused. `[RAN]` afterwards: `uid=10001 gid=10001`;
+  - 12 planted bugs, each caught by a test.
 - 2026-11-21: M1 slice 4b-1, the agent's Docker client (`cfnode/internal/docker`):
   - the lab first `[RAN]`: Docker 29.9.3 answers plain HTTP on `/var/run/docker.sock` (API 1.56). A pull by digest needs the registry login in the `X-Registry-Auth` header. A container created with ADR-0012's flags ran as uid 10001, with a read-only root, a writable `/tmp` and no capabilities, and the host reached it at its IP;
   - API version pinned to 1.44 (Docker 25), so a daemon upgrade can't change the answers;
@@ -170,4 +177,4 @@
 
 ## Next step
 
-1. Slice 4b-2, when you say `go`: the agent loop (`cfnode agent`): every 2 s, read the desired state, create networks and containers, remove the unlisted ones, check health (3 good answers; 120 s at most), and report. Then a live run that turns a real build into a healthy container.
+1. Slice 4c, when you say `go`: Nginx routes for apps (the agent renders the `map`, tests it with `nginx -t`, reloads, and connects Nginx to each environment's network), the agent in Compose, and `make register` for it. Then `http://<slug>.cloudforge.localhost:8080` answers. I explain the plan first.

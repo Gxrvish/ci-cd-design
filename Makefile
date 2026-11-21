@@ -4,7 +4,7 @@
 # target, `$<` its first prerequisite, and `%` matches any name. A file target is made only when it is missing
 # or older than its prerequisites, so `make init` keeps existing secrets. .PHONY targets are commands, not files.
 SECRETS := secrets/pg_superuser_password secrets/pg_owner_password secrets/pg_app_password \
-	secrets/registry_runner secrets/registry_htpasswd
+	secrets/registry_runner secrets/registry_agent secrets/registry_htpasswd
 
 # The dashboard's address on this machine. `-include` reads .env if there is one, for another CF_HTTP_PORT.
 -include .env
@@ -20,9 +20,11 @@ secrets/%:
 	@head -c 32 /dev/urandom | od -An -vtx1 | tr -d ' \n' > $@ && chmod 444 $@
 	@echo "created $@"
 
-# The registry accepts only bcrypt hashes. htpasswd comes with apache2-utils.
-secrets/registry_htpasswd: secrets/registry_runner
-	@htpasswd -iBn runner < $< > $@.new && chmod 444 $@.new && mv -f $@.new $@
+# The registry accepts only bcrypt hashes. htpasswd comes with apache2-utils. One account each: runners push,
+# agents pull. A running registry keeps the old file: `make down`, then `make up`.
+secrets/registry_htpasswd: secrets/registry_runner secrets/registry_agent
+	@for account in runner agent; do htpasswd -iBn $$account < secrets/registry_$$account; done > $@.new \
+		&& chmod 444 $@.new && mv -f $@.new $@
 	@echo "created $@"
 
 # The api first, because registering the runner needs it. Then everything else, with the runner.

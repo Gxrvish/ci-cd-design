@@ -1,13 +1,16 @@
 package agent
 
-// Tests with a fake API and a fake Docker daemon. The one that needs time runs in a synctest bubble, whose fake
-// clock jumps ahead when every goroutine waits.
+// Tests with a fake API, a fake Docker daemon and fake health checks. The ones that need time run in a synctest
+// bubble, whose fake clock jumps ahead when every goroutine waits.
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -103,17 +106,29 @@ var deployment1 = api.Deployment{
 	Limits: api.Limits{CPUs: 1, MemoryBytes: 512 << 20, Pids: 256},
 }
 
-// newAgent is an agent whose desired state is deployment 1 on cf-env-1, at generation 4.
-func newAgent() (*Agent, *fakeAPI, *fakeDocker) {
+// newAgent is an agent whose desired state is deployment 1 on cf-env-1, at generation 4, and whose health checks
+// answer good while *good is true.
+func newAgent(good *bool) (*Agent, *fakeAPI, *fakeDocker) {
 	desired := api.DesiredState{Generation: 4, Networks: []api.Network{{Name: "cf-env-1", Subnet: "10.42.0.32/27"}},
 		Deployments: []api.Deployment{deployment1}}
 	control := &fakeAPI{desired: desired}
 	daemon := &fakeDocker{networks: map[string]string{}, containers: map[string]docker.Container{}}
-	return &Agent{API: control, Docker: daemon}, control, daemon
+	probe := func(context.Context, string) bool { return *good }
+	return &Agent{API: control, Docker: daemon, Probe: probe}, control, daemon
+}
+
+// healths returns the health reported for deployment 1, report after report.
+func healths(control *fakeAPI) []string {
+	var list []string
+	for _, report := range control.reports {
+		list = append(list, report.Deployments[0].Health)
+	}
+	return list
 }
 
 func TestARoundRunsWhatIsListedAndRemovesTheRest(t *testing.T) {
-	a, control, daemon := newAgent()
+	good := true
+	a, control, daemon := newAgent(&good)
 	daemon.networks["cf-env-9"] = "10.42.1.32/27"
 	daemon.containers["cf-d9"] = running(9, "cf-env-9") // a deployment that is no longer listed
 
@@ -139,8 +154,44 @@ func TestARoundRunsWhatIsListedAndRemovesTheRest(t *testing.T) {
 	}
 }
 
+func TestHealthyAfter3GoodAnswersAndUnhealthyAfter3Bad(t *testing.T) {
+	good := true
+	a, control, _ := newAgent(&good)
+
+	for range 4 { // the first round starts the container; each later one checks it once
+		a.round(t.Context())
+	}
+	good = false
+	for range 3 {
+		a.round(t.Context())
+	}
+
+	want := []string{"starting", "starting", "starting", "healthy", "healthy", "healthy", "unhealthy"}
+	if got := healths(control); !slices.Equal(got, want) {
+		t.Errorf("healths %q; want %q", got, want)
+	}
+}
+
+func TestUnhealthyWhenNotHealthyWithin120Seconds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		good := false
+		a, control, _ := newAgent(&good)
+
+		a.round(t.Context()) // starts it
+		time.Sleep(120 * time.Second)
+		a.round(t.Context())
+		time.Sleep(time.Second)
+		a.round(t.Context())
+
+		if got, want := healths(control), []string{"starting", "starting", "unhealthy"}; !slices.Equal(got, want) {
+			t.Errorf("healths %q; want %q", got, want)
+		}
+	})
+}
+
 func TestFailuresToStartOrToKeepRunningAreReportedAsExited(t *testing.T) {
-	a, control, daemon := newAgent()
+	good := true
+	a, control, daemon := newAgent(&good)
 	daemon.pullErr = errors.New("manifest unknown")
 
 	a.round(t.Context())
@@ -159,7 +210,8 @@ func TestFailuresToStartOrToKeepRunningAreReportedAsExited(t *testing.T) {
 
 func TestRunGoesOnAfterFailuresAndStopsOnARefusedCredential(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		a, control, _ := newAgent()
+		good := true
+		a, control, _ := newAgent(&good)
 		start := time.Now()
 		control.fail = func() error {
 			if time.Since(start) > 5*time.Second {
@@ -178,4 +230,25 @@ func TestRunGoesOnAfterFailuresAndStopsOnARefusedCredential(t *testing.T) {
 			t.Errorf("Run returned %v after %v; want ErrUnauthorized after 6 s", err, time.Since(start))
 		}
 	})
+}
+
+func TestProbeCountsARedirectAsGoodWithoutFollowingIt(t *testing.T) {
+	followed := false
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed = true }))
+	defer elsewhere.Close()
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/broken" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		http.Redirect(w, r, elsewhere.URL, http.StatusFound)
+	}))
+	defer app.Close()
+
+	if !Probe(t.Context(), app.URL+"/") || followed {
+		t.Errorf("a 302 should be good, and not followed (followed: %v)", followed)
+	}
+	if Probe(t.Context(), app.URL+"/broken") {
+		t.Error("a 500 should be bad")
+	}
 }

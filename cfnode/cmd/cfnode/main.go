@@ -1,17 +1,21 @@
 // Command cfnode is CloudForge's node program. One binary plays several roles, chosen by its argument:
 //
 //	cfnode runner    claims jobs from the control plane and builds them, until SIGINT or SIGTERM
+//	cfnode agent     runs this node's apps, as the control plane's desired state says, until SIGINT or SIGTERM
 //	cfnode register  trades a one-time registration token for a runner's credential, and prints it
 //
-// `cfnode agent` arrives with slice 4. Settings come from environment variables, and secrets from files in
-// /run/secrets, where Compose mounts them (docs/operations/local-setup.md):
+// Settings come from environment variables, and secrets from files in /run/secrets, where Compose mounts them
+// (docs/operations/local-setup.md):
 //
-//	CF_API_URL             both: the control plane's address, such as http://api:8000
+//	CF_API_URL             all: the control plane's address, such as http://api:8000
 //	CF_REGISTRATION_TOKEN  register: the token from POST /api/orgs/{org}/runner-tokens
 //	BUILDKIT_HOST          runner: buildkitd's address, such as unix:///run/user/61000/buildkit/buildkitd.sock
-//	CF_REGISTRY            runner: the registry that images go to, such as registry:5000
+//	CF_REGISTRY            runner: the registry that images go to, such as registry:5000;
+//	                       agent: the one they come from, as this machine's Docker daemon sees it: 127.0.0.1:5000
 //	runner_credential      runner, a secret file: what `cfnode register` printed
 //	registry_runner        runner, a secret file: the password of the registry's account `runner`
+//	agent_credential       agent, a secret file: the node's credential
+//	registry_agent         agent, a secret file: the password of the registry's account `agent`
 package main
 
 import (
@@ -30,8 +34,10 @@ import (
 
 	"github.com/moby/buildkit/client"
 
+	"cloudforge/cfnode/internal/agent"
 	"cloudforge/cfnode/internal/api"
 	"cloudforge/cfnode/internal/build"
+	"cloudforge/cfnode/internal/docker"
 	"cloudforge/cfnode/internal/runner"
 )
 
@@ -56,10 +62,12 @@ func run(args []string) error {
 	switch strings.Join(args, " ") { // the command, and nothing after it
 	case "runner":
 		return serve(ctx)
+	case "agent":
+		return runAgent(ctx)
 	case "register":
 		return register(ctx)
 	default:
-		return errors.New("usage: cfnode runner | cfnode register")
+		return errors.New("usage: cfnode runner | cfnode agent | cfnode register")
 	}
 }
 
@@ -120,6 +128,32 @@ func serve(ctx context.Context) error {
 	// control is the loop's Claimer, and builder its Executor. The timings are the contract's (contracts/v1.yaml).
 	config := runner.Config{Capacity: capacity, PollInterval: time.Second, MaxBackoff: 2 * time.Second}
 	return runner.Loop(ctx, config, control, builder)
+}
+
+// runAgent is `cfnode agent`: it runs this node's apps with the host's Docker daemon, until ctx is cancelled.
+// It needs the daemon's socket, so it can do what root can on this machine (threat model, residual risk 5).
+func runAgent(ctx context.Context) error {
+	env, err := settings("CF_API_URL", "CF_REGISTRY")
+	if err != nil {
+		return err
+	}
+	credential, err := secret("agent_credential")
+	if err != nil {
+		return err
+	}
+	password, err := secret("registry_agent")
+	if err != nil {
+		return err
+	}
+	control := &api.Client{URL: env["CF_API_URL"], Credential: credential, HTTP: &http.Client{Timeout: callTimeout}}
+	node := &agent.Agent{
+		API:    control,
+		Docker: docker.New("/var/run/docker.sock"),
+		Login:  docker.Auth{Username: "agent", Password: password, Server: env["CF_REGISTRY"]},
+		Probe:  agent.Probe,
+	}
+	slog.Info("agent started", "api", control.URL)
+	return node.Run(ctx)
 }
 
 // settings returns the values of the named environment variables, or an error that lists the ones not set.
