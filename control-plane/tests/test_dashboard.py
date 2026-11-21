@@ -11,14 +11,15 @@ def test_a_repository_connects_once(client):
     assert connect_repository(client).status_code == 409
 
 
-def test_a_project_gets_its_production_environment(client, owner):
+def test_a_project_gets_its_production_environment_and_hostname(client, owner):
     response = create_project(client)
 
     assert response.status_code == 201
     assert owner.execute(
-        "SELECT e.kind, b.name FROM environment e JOIN branch b ON b.id = e.branch_id WHERE e.project_id = %s",
+        "SELECT e.kind, b.name, d.hostname FROM environment e JOIN branch b ON b.id = e.branch_id"
+        " JOIN domain d ON d.environment_id = e.id WHERE e.project_id = %s",
         (response.json()["id"],),
-    ).fetchall() == [("production", "main")]
+    ).fetchall() == [("production", "main", "hello.cloudforge.localhost")]
 
 
 def test_project_input_is_checked_by_the_schema(client):

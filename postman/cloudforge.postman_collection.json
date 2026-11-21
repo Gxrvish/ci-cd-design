@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "CloudForge",
-    "description": "CloudForge's HTTP API, M1 part (docs/api/dashboard.md, contracts/v1.yaml). Start the stack with `make up`.\n\nClick any request: it first creates the demo repository, project or build it needs (collection script). Run the whole collection (Runner) to see the full flow. After `make clean`, reset the variables.\n\nThe stack's runner claims a queued build within a second. The demo builds use a made-up repository and commit, so it fails them at clone (`step_failed:clone`). For a real build, connect a repository that exists in Gitea (`http://127.0.0.1:3000`) and put one of its commits in `commitSha`.\n\nThe Runner API requests play a second runner by hand. If `Claim a job` answers 204, the stack's runner took the build first: `docker compose stop runner` leaves the queue to you.",
+    "description": "CloudForge's HTTP API, M1 part (docs/api/dashboard.md, contracts/v1.yaml). Start the stack with `make up`.\n\nClick any request: it first creates the demo repository, project or build it needs (collection script). Run the whole collection (Runner) to see the full flow. After `make clean`, reset the variables.\n\nThe stack's runner claims a queued build within a second. The demo builds use a made-up repository and commit, so it fails them at clone (`step_failed:clone`). For a real build, connect a repository that exists in Gitea (`http://127.0.0.1:3000`) and put one of its commits in `commitSha`.\n\nThe Runner API requests play a second runner by hand. If `Claim a job` answers 204, the stack's runner took the build first: `docker compose stop runner` leaves the queue to you.\n\nThe Agent API requests play a node's agent by hand. A succeeded build creates a deployment on the node whose agent polled last; until the real agent arrives (slice 4b), nothing runs it.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -21,6 +21,8 @@
     {"key": "jobToken", "value": ""},
     {"key": "claimedBuildId", "value": ""},
     {"key": "logSeq", "value": "0"},
+    {"key": "nodeToken", "value": ""},
+    {"key": "nodeCredential", "value": ""},
     {"key": "wrongToken", "value": "not-a-token"}
   ],
   "event": [
@@ -64,6 +66,11 @@
           "    jobToken: (done) => ensure(\"runnerCredential\", () => ensure(\"projectSlug\", () =>",
           "        post(`/api/projects/${vars.get(\"projectSlug\")}/builds`, { commit_sha: vars.get(\"commitSha\") }, () =>",
           "            post(\"/v1/jobs/claim\", {}, (job) => { remember(job); done(); }, vars.get(\"runnerCredential\"))))),",
+          "    nodeToken: (done) => post(\"/api/node-tokens\", {}, (created) => { vars.set(\"nodeToken\", created.token); done(); }),",
+          "    nodeCredential: (done) => ensure(\"nodeToken\", () =>",
+          "        post(\"/v1/nodes/register\", { name: \"postman-\" + Date.now() }, (node) => {",
+          "            vars.set(\"nodeCredential\", node.credential); vars.unset(\"nodeToken\"); done();",
+          "        }, vars.get(\"nodeToken\"))),",
           "};",
           "makers.externalId = makers.repositoryId;",
           "makers.jobId = makers.attempt = makers.claimedBuildId = makers.jobToken;",
@@ -333,8 +340,78 @@
       ]
     },
     {
+      "name": "Agent API (M1)",
+      "item": [
+        {
+          "name": "Create a node token",
+          "request": {"method": "POST", "url": "{{baseUrl}}/api/node-tokens"},
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"201\", () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set(\"nodeToken\", pm.response.json().token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Register a node",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/nodes/register",
+            "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "{{nodeToken}}", "type": "string"}]},
+            "body": {"mode": "raw", "raw": "{\n  \"name\": \"postman-{{$timestamp}}\"\n}", "options": {"raw": {"language": "json"}}}
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"201\", () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set(\"nodeCredential\", pm.response.json().credential);",
+                  "pm.collectionVariables.unset(\"nodeToken\");  // one use only"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read the desired state",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/v1/nodes/me/desired",
+            "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "{{nodeCredential}}", "type": "string"}]}
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test(\"200\", () => pm.response.to.have.status(200));"]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "Expected errors",
       "item": [
+        {
+          "name": "Desired state without a credential: 401",
+          "request": {"method": "GET", "url": "{{baseUrl}}/v1/nodes/me/desired"},
+          "event": [
+            {
+              "listen": "test",
+              "script": {"type": "text/javascript", "exec": ["pm.test(\"401\", () => pm.response.to.have.status(401));"]}
+            }
+          ]
+        },
         {
           "name": "Claim without a credential: 401",
           "request": {"method": "POST", "url": "{{baseUrl}}/v1/jobs/claim"},

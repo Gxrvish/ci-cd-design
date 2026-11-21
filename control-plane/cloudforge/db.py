@@ -57,3 +57,10 @@ async def fetch_one[T](conn: AsyncConnection, row: type[T], query: str, params: 
     cursor = conn.cursor(row_factory=class_row(row))
     await cursor.execute(query, params)
     return await cursor.fetchone()
+
+
+async def fetch_all[T](conn: AsyncConnection, row: type[T], query: str, params: dict[str, Any]) -> list[T]:
+    """Like fetch_one, for every row."""
+    cursor = conn.cursor(row_factory=class_row(row))
+    await cursor.execute(query, params)
+    return await cursor.fetchall()

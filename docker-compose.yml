@@ -8,6 +8,8 @@ x-env: &env
   PGDATABASE: cloudforge
   CF_GITEA_URL: http://gitea:3000  # as runners reach Gitea
   CF_REGISTRY: &registry registry:5000  # as buildkitd pushes. `&registry` names the value; `*registry` repeats it
+  CF_PULL_REGISTRY: 127.0.0.1:5000  # the same registry, as the nodes' Docker daemons pull from it
+  CF_APP_NETWORKS: 10.42.0.0/16  # environment networks take their /27s from here: keep clear of the LAN and VPNs
 
 # migrate, api and (from M2) worker share one image. Only migrate, the first to run, builds it: Compose labels an
 # image with the service that built it, so two services that build one tag replace each other's image at every `up`.

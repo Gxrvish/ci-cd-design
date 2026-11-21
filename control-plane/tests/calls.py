@@ -3,6 +3,7 @@ step it checks.
 """
 
 SHA = "3f786850e387550fdab836ed7e6dc881de23001b"
+DIGEST = "sha256:" + "ab" * 32
 
 
 def bearer(secret):
@@ -42,3 +43,13 @@ def claimed_job(client):
     build = queue_build(client)
     job = client.post("/v1/jobs/claim", headers=register_runner(client)).json()
     return build, f"/v1/jobs/{job['job_id']}/attempts/{job['attempt']}", bearer(job["job_token"])
+
+
+def node_token(client):
+    return client.post("/api/node-tokens").json()["token"]
+
+
+def register_node(client, name="n1"):
+    """A new node's auth header."""
+    response = client.post("/v1/nodes/register", json={"name": name}, headers=bearer(node_token(client)))
+    return bearer(response.json()["credential"])

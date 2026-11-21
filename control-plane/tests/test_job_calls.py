@@ -1,8 +1,6 @@
 """Calls a runner makes with its job token: logs, then complete. A wrong token gets 401, a wrong attempt 409."""
 
-from tests.calls import bearer, claimed_job
-
-DIGEST = "sha256:" + "ab" * 32
+from tests.calls import DIGEST, bearer, claimed_job
 
 
 def test_chunks_are_stored_once_and_read_back_in_order(client):

@@ -25,6 +25,8 @@ from cloudforge.db import Connection, fetch_one
 
 router = APIRouter(prefix="/api")
 
+APPS_DOMAIN = "cloudforge.localhost"  # a project's app answers at <slug>.cloudforge.localhost (ADR-0010)
+
 
 class NewRepository(BaseModel):
     """Body of POST /api/orgs/{org}/repositories."""
@@ -101,7 +103,7 @@ class Build:
 
 
 @dataclass
-class RunnerToken:
+class RegistrationToken:
     """A one-time registration token. The database keeps only its hash, so this answer is the only copy."""
 
     token: str  # shown once
@@ -141,7 +143,8 @@ async def connect_repository(org: str, body: NewRepository, conn: Connection) ->
 
 @router.post("/orgs/{org}/projects", status_code=201)
 async def create_project(org: str, body: NewProject, conn: Connection) -> Project:
-    """Create a project, with its production branch and that branch's environment.
+    """Create a project, with its production branch, that branch's environment, and the environment's hostname:
+    `<slug>.cloudforge.localhost`.
 
     404 for an unknown repository, 409 for a slug in use, 422 when the schema refuses a value.
     """
@@ -170,11 +173,15 @@ async def create_project(org: str, body: NewProject, conn: Connection) -> Projec
             )
             await conn.execute(
                 """
-                INSERT INTO environment (project_id, kind, branch_id)
-                SELECT %(project_id)s, 'production', id FROM branch
-                WHERE repository_id = %(repository_id)s AND name = %(production_branch)s
+                WITH production AS (
+                    INSERT INTO environment (project_id, kind, branch_id)
+                    SELECT %(project_id)s, 'production', id FROM branch
+                    WHERE repository_id = %(repository_id)s AND name = %(production_branch)s
+                    RETURNING id
+                )
+                INSERT INTO domain (environment_id, hostname, kind) SELECT id, %(hostname)s, 'generated' FROM production
                 """,
-                params | {"project_id": project.id},
+                params | {"project_id": project.id, "hostname": f"{body.slug}.{APPS_DOMAIN}"},
             )
     return project
 
@@ -207,22 +214,21 @@ async def create_build(slug: str, body: NewBuild, conn: Connection) -> Build:
 
 
 @router.post("/orgs/{org}/runner-tokens", status_code=201)
-async def create_runner_token(org: str, body: NewRunnerToken, conn: Connection) -> RunnerToken:
+async def create_runner_token(org: str, body: NewRunnerToken, conn: Connection) -> RegistrationToken:
     """A one-time token, valid for 1 hour, that registers one runner of this organization (R1).
 
     The runner sends it to POST /v1/runners/register. Its pool decides which builds the runner may claim.
     """
-    token, token_hash = new_secret()  # only the hash reaches the database
-    cursor = await conn.execute(
-        """
-        INSERT INTO registration_token (kind, organization_id, pool, token_hash, expires_at)
-        VALUES ('runner', %(organization_id)s, %(pool)s, %(token_hash)s, now() + interval '1 hour')
-        RETURNING expires_at
-        """,
-        {"organization_id": await _organization_id(conn, org), "pool": body.pool, "token_hash": token_hash},
-    )
-    (expires_at,) = await cursor.fetchone()
-    return RunnerToken(token, expires_at)
+    return await _registration_token(conn, "runner", await _organization_id(conn, org), body.pool)
+
+
+@router.post("/node-tokens", status_code=201)
+async def create_node_token(conn: Connection) -> RegistrationToken:
+    """A one-time token, valid for 1 hour, that registers one node's agent (POST /v1/nodes/register).
+
+    Nodes serve every organization, so only a platform admin may create one, from M4 on (ADR-0015).
+    """
+    return await _registration_token(conn, "node")
 
 
 @router.get("/builds/{build_id}")
@@ -262,6 +268,23 @@ async def read_log(build_id: int, attempt: int, conn: Connection) -> str:
     if log is None:
         raise HTTPException(404, "build not found")
     return log.text
+
+
+async def _registration_token(
+    conn: AsyncConnection, kind: str, organization_id: int | None = None, pool: str | None = None
+) -> RegistrationToken:
+    """A new one-time registration token of this kind, valid for 1 hour. Only its hash reaches the database."""
+    token, token_hash = new_secret()
+    cursor = await conn.execute(
+        """
+        INSERT INTO registration_token (kind, organization_id, pool, token_hash, expires_at)
+        VALUES (%(kind)s, %(organization_id)s, %(pool)s, %(token_hash)s, now() + interval '1 hour')
+        RETURNING expires_at
+        """,
+        {"kind": kind, "organization_id": organization_id, "pool": pool, "token_hash": token_hash},
+    )
+    (expires_at,) = await cursor.fetchone()
+    return RegistrationToken(token, expires_at)
 
 
 async def _organization_id(conn: AsyncConnection, slug: str) -> int:

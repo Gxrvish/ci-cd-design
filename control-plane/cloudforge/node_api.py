@@ -5,6 +5,9 @@ A runner meets three secrets, each a bearer token in the Authorization header:
 2. the credential authenticates each claim, and each claim returns a new job token;
 3. the job token authenticates that attempt's job calls: logs, then complete.
 
+An agent meets two: a node registration token (from POST /api/node-tokens), and the credential it returns. The
+credential reads the node's desired state and reports what runs (ADR-0005, cloudforge/deployments.py).
+
 M1 is the happy path, allowed to be bad (spec M1). Leases are set but never enforced, claims take no SKIP LOCKED,
 and logs have no gap or size rules: M2 and M4 replace these parts (YOU BUILD IT, docs/stubs.md).
 """
@@ -15,9 +18,10 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from psycopg.errors import CheckViolation
+from psycopg.errors import CheckViolation, UniqueViolation
 from pydantic import BaseModel, Field, model_validator
 
+from cloudforge import deployments
 from cloudforge.credentials import digest, new_secret
 from cloudforge.db import Connection, fetch_one
 
@@ -52,9 +56,15 @@ class RunnerRegistration(BaseModel):
     capacity: int = Field(ge=1, le=32)
 
 
+class NodeRegistration(BaseModel):
+    """Body of POST /v1/nodes/register: the node's name, such as its host name."""
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+
+
 @dataclass
 class Credential:
-    """A new runner's id and credential. The credential authenticates its claims; the database keeps its hash."""
+    """A new runner's or node's id and credential, which authenticates its calls. The database keeps its hash."""
 
     id: int
     credential: str  # shown once
@@ -339,6 +349,7 @@ async def append_log(body: LogChunk, job: Annotated[Job, Depends(_job)], conn: C
 async def complete_job(body: Completion, job: Annotated[Job, Depends(_job)], conn: Connection) -> Response:
     """End the attempt and its build: succeeded, failed or cancelled (J3, J4 or J5, with B3, B4 or B5).
 
+    A succeeded build is deployed at once (D1): its environment's node then gets a new deployment to run.
     The same result again is accepted again (ADR-0003 rule 6), so a runner can retry when an answer got lost.
     409 for a different result once the attempt is over, or for a cancel that nobody asked for.
     """
@@ -361,4 +372,61 @@ async def complete_job(body: Completion, job: Annotated[Job, Depends(_job)], con
             """,
             params,
         )
+        if body.result == "succeeded":
+            await deployments.deploy(conn, job.build_id)  # D1, in the same transaction (ADR-0005)
     return Response()
+
+
+@router.post("/nodes/register", status_code=201)
+async def register_node(body: NodeRegistration, token: Secret, conn: Connection) -> Credential:
+    """Register a node's agent with a one-time node registration token, and return its credential, shown once.
+
+    401 for an unknown, used or expired token, or a runner's token. 400 if the name is registered already.
+    """
+    credential, credential_hash = new_secret()
+    try:
+        # Same pattern as register_runner. A taken name fails the INSERT, which undoes the whole statement, so the
+        # token stays unspent.
+        cursor = await conn.execute(
+            """
+            WITH spent AS (
+                UPDATE registration_token SET used_at = now()
+                WHERE token_hash = %(token_hash)s AND kind = 'node' AND used_at IS NULL AND expires_at > now()
+                RETURNING id
+            )
+            INSERT INTO node (name, credential_hash) SELECT %(name)s, %(credential_hash)s FROM spent
+            RETURNING id
+            """,
+            {"name": body.name, "token_hash": digest(token), "credential_hash": credential_hash},
+        )
+    except UniqueViolation as error:
+        raise HTTPException(400, "a node with this name is registered already") from error
+    registered = await cursor.fetchone()
+    if registered is None:
+        raise HTTPException(401, "unknown, used or expired registration token")
+    return Credential(registered[0], credential)
+
+
+async def _node(credential: Secret, conn: Connection) -> int:
+    """The id of the node behind this credential, which is seen now. 401 if unknown or revoked."""
+    cursor = await conn.execute(
+        "UPDATE node SET last_seen_at = now() WHERE credential_hash = %(hash)s AND revoked_at IS NULL RETURNING id",
+        {"hash": digest(credential)},
+    )
+    node = await cursor.fetchone()
+    if node is None:
+        raise HTTPException(401, "unknown or revoked node credential")
+    return node[0]
+
+
+# A route parameter `node_id: NodeId` receives the id of the calling node, like `token: Secret` its secret.
+NodeId = Annotated[int, Depends(_node)]
+
+
+@router.get("/nodes/me/desired")
+async def desired_state(node_id: NodeId, conn: Connection) -> deployments.DesiredState:
+    """What should run on this node, and where traffic goes (ADR-0005). The agent polls it every 2 s.
+
+    The credential names the node, so a node can't ask for another node's deployments. 401 for a bad credential.
+    """
+    return await deployments.desired_state(conn, node_id)
