@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 )
 
@@ -100,5 +101,24 @@ func TestRegisterSendsTheTokenAndNoNullLabels(t *testing.T) {
 	}
 	if labels, sent := seen.body["labels"]; sent {
 		t.Fatalf("sent labels %v: leave them out when empty, because the API refuses null", labels)
+	}
+}
+
+func TestTheNodeCallsSendTheCredentialAndNoNullLists(t *testing.T) {
+	c, seen := fakeAPI(t, 200, `{"generation": 3, "deployments": [{"id": 1, "port": 8080, "limits": {"cpus": 0.5}}]}`)
+
+	desired, err := c.Desired(t.Context())
+	if err != nil || desired.Generation != 3 || desired.Deployments[0].Limits.CPUs != 0.5 {
+		t.Fatalf("Desired = %+v, %v; want generation 3 with deployment 1", desired, err)
+	}
+	if seen.path != "/v1/nodes/me/desired" || seen.auth != "Bearer runner-credential" {
+		t.Errorf("sent %s with %q; want the client's credential", seen.path, seen.auth)
+	}
+	if err := c.Observe(t.Context(), ObservedState{Deployments: []Observation{}, RoutedDeploymentIDs: []int64{}}); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]any{"generation": 0.0, "deployments": []any{}, "routed_deployment_ids": []any{},
+		"proxy_error": nil}; !reflect.DeepEqual(seen.body, want) {
+		t.Errorf("reported %v; want %v", seen.body, want)
 	}
 }

@@ -21,13 +21,13 @@ var ErrRejected = errors.New("rejected")
 // maxAnswer caps how much of an answer is read. A claim, the biggest answer, is a few KiB.
 const maxAnswer = 1 << 20
 
-// Client calls the node API for one runner: each method is one POST of contracts/v1.yaml.
+// Client calls the node API for one runner or one node's agent: each method is one call of contracts/v1.yaml.
 //
 // A refusal comes back as an error that wraps ErrUnauthorized, ErrFenced or ErrRejected; check it with errors.Is.
 // Any other error, such as a network failure or a 5xx, is temporary: the caller may try again.
 type Client struct {
 	URL        string       // the API's base URL, such as http://api:8000
-	Credential string       // the runner's credential, for claims
+	Credential string       // the runner's credential, for claims; or the node's, for the agent's calls
 	HTTP       *http.Client // sends the requests; its Timeout bounds each call
 }
 
@@ -55,7 +55,7 @@ type Completion struct {
 // Register trades a one-time registration token for this runner's credential (R1).
 func (c *Client) Register(ctx context.Context, token string, r Registration) (Credential, error) {
 	var credential Credential
-	_, err := c.post(ctx, "/v1/runners/register", token, r, &credential)
+	_, err := c.send(ctx, http.MethodPost, "/v1/runners/register", token, r, &credential)
 	return credential, err
 }
 
@@ -63,7 +63,7 @@ func (c *Client) Register(ctx context.Context, token string, r Registration) (Cr
 // With this method, *Client is the Claimer that runner.Loop needs.
 func (c *Client) Claim(ctx context.Context) (*Claim, error) {
 	var job Claim
-	status, err := c.post(ctx, "/v1/jobs/claim", c.Credential, nil, &job)
+	status, err := c.send(ctx, http.MethodPost, "/v1/jobs/claim", c.Credential, nil, &job)
 	if err != nil || status == http.StatusNoContent {
 		return nil, err
 	}
@@ -79,14 +79,14 @@ func (c *Client) AppendLog(ctx context.Context, job Claim, seq int, text string)
 	var ack struct {
 		CancelRequested bool `json:"cancel_requested"`
 	}
-	_, err := c.post(ctx, jobPath(job, "logs"), job.JobToken, chunk, &ack)
+	_, err := c.send(ctx, http.MethodPost, jobPath(job, "logs"), job.JobToken, chunk, &ack)
 	return ack.CancelRequested, err
 }
 
 // Complete reports how the attempt ended (J3, J4 or J5). The API accepts the same completion again, so a retry
 // after a lost answer is safe (ADR-0003 rule 6).
 func (c *Client) Complete(ctx context.Context, job Claim, done Completion) error {
-	_, err := c.post(ctx, jobPath(job, "complete"), job.JobToken, done, nil)
+	_, err := c.send(ctx, http.MethodPost, jobPath(job, "complete"), job.JobToken, done, nil)
 	return err
 }
 
@@ -95,9 +95,9 @@ func jobPath(job Claim, call string) string {
 	return fmt.Sprintf("/v1/jobs/%d/attempts/%d/%s", job.JobID, job.Attempt, call)
 }
 
-// post sends body as JSON (no body when it is nil), with secret as the bearer token. It decodes a 2xx answer's
+// send sends body as JSON (no body when it is nil), with secret as the bearer token. It decodes a 2xx answer's
 // JSON into out, unless out is nil, and returns the status code. Any other answer becomes an error.
-func (c *Client) post(ctx context.Context, path, secret string, body, out any) (int, error) {
+func (c *Client) send(ctx context.Context, method, path, secret string, body, out any) (int, error) {
 	payload := io.Reader(http.NoBody)
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -107,7 +107,7 @@ func (c *Client) post(ctx context.Context, path, secret string, body, out any) (
 		payload = bytes.NewReader(data)
 	}
 	// The request carries ctx: cancelling ctx aborts the call, like a timeout.
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+path, payload)
+	req, err := http.NewRequestWithContext(ctx, method, c.URL+path, payload)
 	if err != nil {
 		return 0, err
 	}
@@ -132,7 +132,7 @@ func (c *Client) post(ctx context.Context, path, secret string, body, out any) (
 	case code >= 200 && code < 300:
 		if out != nil {
 			if err := json.Unmarshal(answer, out); err != nil {
-				return 0, fmt.Errorf("POST %s: %w", path, err)
+				return 0, fmt.Errorf("%s %s: %w", method, path, err)
 			}
 		}
 		return code, nil
@@ -143,8 +143,8 @@ func (c *Client) post(ctx context.Context, path, secret string, body, out any) (
 	case code >= 400 && code < 500:
 		refusal = ErrRejected
 	default: // 5xx, or a status the contract doesn't use: temporary
-		return 0, fmt.Errorf("POST %s: %s: %s", path, resp.Status, answer)
+		return 0, fmt.Errorf("%s %s: %s: %s", method, path, resp.Status, answer)
 	}
 	// %w wraps the refusal: errors.Is(err, ErrFenced) finds it inside this longer message.
-	return 0, fmt.Errorf("POST %s: %w (%s): %s", path, refusal, resp.Status, answer)
+	return 0, fmt.Errorf("%s %s: %w (%s): %s", method, path, refusal, resp.Status, answer)
 }
