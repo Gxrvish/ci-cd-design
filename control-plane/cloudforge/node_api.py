@@ -430,3 +430,14 @@ async def desired_state(node_id: NodeId, conn: Connection) -> deployments.Desire
     The credential names the node, so a node can't ask for another node's deployments. 401 for a bad credential.
     """
     return await deployments.desired_state(conn, node_id)
+
+
+@router.post("/nodes/me/observed")
+async def observed_state(body: deployments.ObservedState, node_id: NodeId, conn: Connection) -> Response:
+    """Report what runs on this node: facts, which the server acts on.
+
+    A pending deployment reported healthy, in a report for the current generation, goes live (D2). One reported
+    unhealthy or exited fails (D3). Reports about other nodes' deployments are ignored. 401 for a bad credential.
+    """
+    await deployments.record_report(conn, node_id, body)
+    return Response()

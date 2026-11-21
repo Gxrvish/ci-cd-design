@@ -1,6 +1,6 @@
 # Codebase map
 
-The code that exists today: what it does, how it runs, and where to look. Updated 2026-11-14, after M1 slice 3c-2.
+The code that exists today: what it does, how it runs, and where to look. Updated 2026-11-21, after M1 slice 4a.
 
 - This page covers only the code that exists. The full design is in `docs/architecture/overview.md`.
 - Update this page in the same delivery whenever a component, a flow or a file's role changes (CLAUDE.md).
@@ -14,7 +14,8 @@ CloudForge turns a Git commit into a running app with a URL. Three programs shar
    records: which builds exist, which runner builds which job, how each one ended. It never runs repository code.
 2. **The runner** (Go, `cfnode/`): fetches one commit, builds it into an image with buildkitd, and pushes the
    image to the registry. Untrusted repository code runs only in buildkitd's sandbox.
-3. **The agent** (Go, same binary, slice 4): starts the image as a container and routes a hostname to it.
+3. **The agent** (Go, same binary, slices 4b and 4c): starts the image as a container and routes a hostname to
+   it. Its API is built (4a).
 
 Runners and agents call the control plane; it never calls them (ADR-0002, ADR-0005). GitLab Runner works the
 same way: it polls its server for jobs (`[SOURCE]` in ADR-0002). Pulling needs no inbound connection to the
@@ -24,9 +25,10 @@ build machines, so they can sit behind NAT or a firewall.
   you, curl, Postman
         │  http://cloudforge-console.localhost:8080
         ▼
-      nginx ──▶ api (FastAPI) ──▶ PostgreSQL                  built: slices 1 and 2
+      nginx ──▶ api (FastAPI) ──▶ PostgreSQL                  built: slices 1, 2 and 4a
                  │  /api: dashboard.py, for people
-                 │  /v1:  node_api.py, for runners
+                 │  /v1:  node_api.py, for runners and agents
+                 │        deployments.py: what each node should run
                  ▲
                  │  HTTP: register, claim, logs, complete
                  │
@@ -37,7 +39,7 @@ build machines, so they can sit behind NAT or a firewall.
                  ├─ build.Checkout: fetch one commit ◀── Gitea, the local Git host
                  └─ build.Image ──▶ buildkitd ──▶ registry
                                                      │
-           cfnode agent: runs the image at a URL ◀───┘        slice 4
+           cfnode agent: runs the image at a URL ◀───┘        slices 4b and 4c
 ```
 
 ## 2. What happens when it runs
@@ -91,13 +93,18 @@ because there is no ORM (ADR-0014).
 | 7 | runner | none: git and buildkitd | `build.Checkout`, `build.Image` | an image in the registry |
 | 8 | runner | `POST /v1/jobs/{id}/attempts/{n}/logs` | `node_api.append_log` | `log_chunk` rows |
 | 9 | runner | `POST /v1/jobs/{id}/attempts/{n}/complete` | `node_api.complete_job` | job and build succeeded, with the digest |
-| 10 | you | `GET /api/builds/{id}` and `.../attempts/{n}/log` | `get_build`, `read_log` | nothing |
+| 10 | agent | `GET /v1/nodes/me/desired`, every 2 s | `node_api.desired_state` | nothing: it reads the deployment |
+| 11 | agent | `POST /v1/nodes/me/observed` | `node_api.observed_state` | deployment live (D2), with a route, or failed (D3) |
+| 12 | you | `GET /api/builds/{id}` and `.../attempts/{n}/log` | `get_build`, `read_log` | nothing |
 
 - Calls 4 and 5 happen once, in `make up`. The runner makes calls 6 to 9 for every build. The tests and Postman
   can still make them by hand.
 - A failed build ends at call 9 too, with a reason in place of the digest: `step_failed:clone`,
   `step_failed:build` or `timeout`.
-- Slice 4 adds the step after 9: the agent deploys the image.
+- A succeeded call 9 also deploys (D1, `deployments.deploy`): the environment's live deployment stops, and a new
+  one waits, pending, on the node whose agent polled last. Nothing deploys before a node registers:
+  `POST /api/node-tokens`, then `POST /v1/nodes/register` (by `make register` from slice 4c).
+- Calls 10 and 11 come from the agent (slice 4b). Until then, Postman or curl can make them.
 
 ### Flow D: inside the runner
 
@@ -134,9 +141,10 @@ For each important file: what it owns, what it talks to, why it is built this wa
 | File | Owns | Talks to | Why this way | Open it when |
 |---|---|---|---|---|
 | `cloudforge/api.py` | the FastAPI app, the pool's lifetime, `/healthz` | `dashboard`, `node_api`, `db` | async, so idle log streams (M4) stay cheap | the API won't start, or `/healthz` says 503 |
-| `cloudforge/db.py` | connection settings, the `Connection` dependency, `fetch_one` | every route module, PostgreSQL | no ORM: SQL by hand, rows become dataclasses (ADR-0014) | a query maps wrongly, or a connection fails |
-| `cloudforge/dashboard.py` | `/api`: repositories, projects, builds, runner tokens, logs | `db`, `credentials` | the schema checks formats; its errors become 422 or 409 | a dashboard call answers wrongly; you add one |
-| `cloudforge/node_api.py` | `/v1`: register, claim, logs, complete; the three secrets | `db`, `credentials`; runners call it | the claim is one transaction with the runner's row locked | a runner gets 204, 401 or 409 it shouldn't |
+| `cloudforge/db.py` | connection settings, the `Connection` dependency, `fetch_one`, `fetch_all` | every route module, PostgreSQL | no ORM: SQL by hand, rows become dataclasses (ADR-0014) | a query maps wrongly, or a connection fails |
+| `cloudforge/dashboard.py` | `/api`: repositories, projects (with their hostname), builds, runner and node tokens, logs | `db`, `credentials` | the schema checks formats; its errors become 422 or 409 | a dashboard call answers wrongly; you add one |
+| `cloudforge/node_api.py` | `/v1`: register, claim, logs, complete; the three secrets; the agent's register, desired and observed | `db`, `credentials`, `deployments`; runners and agents call it | the claim is one transaction with the runner's row locked | a runner or agent gets 204, 401 or 409 it shouldn't |
+| `cloudforge/deployments.py` | D1 to D3 of the M1 shortcut; a node's desired state | `db`; `node_api` calls it | the control plane decides, the agent only reports facts (ADR-0005); the node's row lock orders D1 and reports | a build doesn't deploy, or a deployment doesn't go live |
 | `cloudforge/credentials.py` | random secrets, stored as SHA-256 | `dashboard`, `node_api` | shown once; the database never holds them in plain text | you add a token type |
 | `cloudforge/migrate.py` | applying `migrations/*.sql`, once each, in order | `db` (owner role), `migrations/` | checksums and an advisory lock, no Alembic (ADR-0014) | `make up` stops at migrate |
 | `migrations/0001_initial.sql` | the whole schema: tables, constraints, indexes, grants | every query | constraints guard the rules, even against buggy code | you need a column's meaning or a rule |
@@ -181,11 +189,14 @@ organization ─┬─ git_repository ─── branch
                                      build ─── job ─── log_chunk    (per attempt, numbered by seq)
                                                 │
 registration_token ──spent by──▶ runner ◀───────┘ job.runner_id, while the job runs
+                   ──spent by──▶ node ◀── deployment ── build   (a succeeded build's, on its environment's node)
 ```
 
 - `build.state` and `job.state`: queued, running, then succeeded, failed or cancelled (`docs/architecture/state-machines.md`).
 - `job.attempt` grows by 1 with each claim. `job.token_hash` belongs to the current attempt.
 - `runner.pool` comes from its registration token. A trusted runner takes only trusted builds, and an untrusted runner only untrusted ones.
+- `deployment.state`: pending, then live or failed; stopped or cancelled once a newer one replaces it.
+- Each environment has a `domain` row from its creation: `<slug>.cloudforge.localhost`. Its `node_id` and `network_subnet` are set at its first deployment.
 
 ## 5. Concepts, in the order you meet them
 
@@ -206,6 +217,8 @@ registration_token ──spent by──▶ runner ◀───────┘ jo
 | Time limit | a context that cancels itself after the claim's `timeout_s`; git and the build stop with it | `Builder.build` |
 | Dropped attempt | an attempt that ends without a completion: it was fenced, or its runner is stopping | `Builder.run` |
 | Function value | a struct field that holds a function, like a Python attribute that holds a callable | `Builder.Checkout`, `Builder.Image` |
+| Desired state | what a node should run, written by the control plane; the agent makes Docker and Nginx match it | `deployments.desired_state` |
+| Generation | the version of a node's desired state, +1 at each change; a report names the one it answers | `node.desired_generation` |
 
 ## 6. Debugging: symptom, then where to look
 
@@ -221,15 +234,19 @@ registration_token ──spent by──▶ runner ◀───────┘ jo
 | a build stays `running` for good | its runner stopped during the build, and M1 has no leases (`docs/stubs.md`). The runner's log says "job dropped" |
 | a build fails | its log ends with a `[CloudForge: ...]` line: the step, and git's or BuildKit's own error |
 | a push gets 401 | `docker compose logs buildkitd`; `Login.Host` must match the registry in the image name |
+| a succeeded build has no deployment | `deployments.deploy`: no node registered, a development environment, or an untrusted build |
+| a deployment stays pending | no agent reports yet (slice 4b), or its reports name an old generation |
 
 ## 7. Status
 
 - **Built:**
   - the control-plane API for M1 (slices 1 and 2);
   - the runner (slice 3): claim loop, build engine, API client, log upload, executor, and the `cfnode` program
-    in its container. A commit pushed to Gitea builds end to end.
+    in its container. A commit pushed to Gitea builds end to end;
+  - deployments in the API (slice 4a): a succeeded build creates one, a node reads it, its agent's report makes
+    it live.
 - **Next:**
-  - slice 4: the agent and its routes;
+  - slices 4b and 4c: the agent, and Nginx routes for apps;
   - slice 5: `make demo`.
 - **Shortcuts:** `docs/stubs.md` lists every one, with the milestone that replaces it.
 - **Later milestones:** `docs/milestone-plan.md`.

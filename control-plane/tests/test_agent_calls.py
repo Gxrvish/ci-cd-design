@@ -28,6 +28,17 @@ def deployed(client):
     return node, runner
 
 
+def report(client, node, generation, health, detail=None, deployment_id=1):
+    """The agent of `node` reports a deployment's health, as seen at this generation of its desired state."""
+    body = {
+        "generation": generation,
+        "deployments": [{"id": deployment_id, "health": health, "detail": detail}],
+        "routed_deployment_ids": [],
+        "proxy_error": None,
+    }
+    assert client.post("/v1/nodes/me/observed", json=body, headers=node).status_code == 200
+
+
 def states(owner):
     return owner.execute("SELECT id, state, reason FROM deployment ORDER BY id").fetchall()
 
@@ -59,7 +70,7 @@ def test_a_new_node_has_nothing_to_run(client):
     }
 
 
-def test_a_succeeded_build_runs_on_the_node(client):
+def test_a_succeeded_build_runs_on_the_node_and_gets_its_route_once_healthy(client):
     node, _ = deployed(client)
     desired = client.get(DESIRED, headers=node).json()
 
@@ -79,6 +90,40 @@ def test_a_succeeded_build_runs_on_the_node(client):
         ],
         "routes": [],  # pending: no traffic until it is healthy
     }
+
+    report(client, node, 1, "healthy")
+
+    live = client.get(DESIRED, headers=node).json()
+    assert (live["generation"], live["routes"]) == (2, [{"hostname": "hello.cloudforge.localhost", "deployment_id": 1}])
+
+
+def test_a_newer_build_cancels_a_pending_app_or_stops_the_live_one(client, owner):
+    node, runner = deployed(client)
+    build(client, runner)  # 2 replaces 1 before 1 is healthy: 1 is cancelled (D6)
+    report(client, node, 2, "healthy", deployment_id=2)  # 2 goes live
+    build(client, runner)  # 3 replaces the live 2
+
+    assert states(owner) == [(1, "cancelled", None), (2, "stopped", None), (3, "pending", None)]
+    desired = client.get(DESIRED, headers=node).json()
+    assert ([d["id"] for d in desired["deployments"]], desired["routes"]) == ([3], [])  # stop old, start new
+
+
+def test_a_failed_health_check_fails_the_deployment(client, owner):
+    node, _ = deployed(client)
+
+    report(client, node, 0, "exited", "exit code 1")  # from any generation
+
+    assert states(owner) == [(1, "failed", "exited: exit code 1")]
+    assert client.get(DESIRED, headers=node).json()["deployments"] == []
+
+
+def test_reports_for_an_older_generation_or_another_node_change_nothing(client, owner):
+    node, _ = deployed(client)
+
+    report(client, node, 0, "healthy")  # the agent hadn't seen generation 1 yet
+    report(client, register_node(client, "n2"), 1, "unhealthy")  # deployment 1 isn't on n2
+
+    assert states(owner) == [(1, "pending", None)]
 
 
 def test_nothing_deploys_without_a_node_or_from_an_untrusted_build(client, owner):

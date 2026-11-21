@@ -28,5 +28,6 @@ Every shortcut in the code, and when it goes away. Remove a row when its replace
 | M1 slice 4a | stop old, start new: a new deployment stops the live one at once (D4 and D5 with no grace period), so the app is down until the new one is healthy, and stays down if it fails | M6: blue-green, YOU BUILD IT (ADR-0005) | ADR-0005's M1 shortcut |
 | M1 slice 4a | an environment goes to the node whose agent polled last; its /27 is numbered by its id, so a /16 holds 2047 environments | M9 (placement); M7 (a subnet allocator, for previews) | one node, few environments |
 | M1 slice 4a | every app listens on `PORT=8080`, answers health checks at `/`, and gets the production limits | a project setting, when the first app needs another port | the fixture app follows them |
+| M1 slice 4a | the API keeps no health facts, `routed_deployment_ids` or `proxy_error` from reports, and nothing fails a deployment pending for 10 min (D3) | M2 (the Worker, the grace period); M6 (the dashboard shows them) | the agent logs them |
 | M1 slice 4a | `POST /api/node-tokens` needs no platform admin | M4 (ADR-0015) | the API only listens on this machine |
 | M1 slice 3 | the registry has one shared `runner` account (htpasswd) that can push to and pull from every repository | M8: job-scoped registry tokens (ADR-0009) | one organization and one runner |

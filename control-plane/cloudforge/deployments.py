@@ -11,8 +11,10 @@ timeouts arrive in M2 and M6 (docs/stubs.md).
 
 import os
 from dataclasses import asdict, dataclass, field
+from typing import Literal
 
 from psycopg import AsyncConnection
+from pydantic import BaseModel, Field
 
 from cloudforge.db import fetch_all, fetch_one
 
@@ -71,6 +73,23 @@ class DesiredState:
     networks: list[Network]
     deployments: list[DeploymentSpec]
     routes: list[Route]
+
+
+class Observation(BaseModel):
+    """One deployment's container, as the agent sees it."""
+
+    id: int
+    health: Literal["starting", "healthy", "unhealthy", "exited"]
+    detail: str | None = None  # why it exited or failed its checks
+
+
+class ObservedState(BaseModel):
+    """Body of POST /v1/nodes/me/observed: facts, not decisions (state-machines.md rule 1)."""
+
+    generation: int = Field(ge=0)  # the newest desired generation the agent has put in place
+    deployments: list[Observation]
+    routed_deployment_ids: list[int]  # unused until M2's grace period needs it (docs/stubs.md)
+    proxy_error: str | None  # unused until the dashboard shows it (M6); the agent logs it too
 
 
 @dataclass
@@ -180,3 +199,42 @@ async def desired_state(conn: AsyncConnection, node_id: int) -> DesiredState:
             params,
         )
     return DesiredState(generation, networks, deployments, routes)
+
+
+async def record_report(conn: AsyncConnection, node_id: int, report: ObservedState) -> None:
+    """D2 and D3: what an agent's report decides for its node's pending deployments.
+
+    A pending deployment reported healthy goes live (D2), but only from a report for the current generation: an
+    older report may describe containers that no longer match the desired state. One reported unhealthy or exited
+    fails (D3), from any report. Reports about deployments of other nodes change nothing.
+    """
+    seen = report.deployments
+    params = {
+        "node_id": node_id,
+        "ids": [o.id for o in seen],
+        "healths": [o.health for o in seen],
+        "details": [o.detail for o in seen],
+    }
+    async with conn.transaction():
+        # The same row lock as in deploy: this report and a D1 on this node never interleave.
+        cursor = await conn.execute(
+            "SELECT desired_generation FROM node WHERE id = %(node_id)s FOR NO KEY UPDATE", params
+        )
+        (generation,) = await cursor.fetchone()
+        # unnest turns the three lists into rows of (id, health, detail), like Python's zip().
+        cursor = await conn.execute(
+            """
+            UPDATE deployment d
+            SET state = CASE r.health WHEN 'healthy' THEN 'live' ELSE 'failed' END,
+                reason = CASE r.health WHEN 'healthy' THEN NULL ELSE concat_ws(': ', r.health, r.detail) END,
+                finished_at = CASE r.health WHEN 'healthy' THEN NULL ELSE now() END
+            FROM unnest(%(ids)s::bigint[], %(healths)s::text[], %(details)s::text[]) AS r(id, health, detail)
+            WHERE d.id = r.id AND d.node_id = %(node_id)s AND d.state = 'pending'
+              AND (r.health IN ('unhealthy', 'exited') OR (r.health = 'healthy' AND %(current)s))
+            """,
+            params | {"current": report.generation == generation},
+        )
+        if cursor.rowcount:  # a route appears (D2), or a container goes (D3): the desired state changed
+            await conn.execute(
+                "UPDATE node SET desired_generation = desired_generation + 1 WHERE id = %(node_id)s", params
+            )

@@ -23,6 +23,7 @@
     {"key": "logSeq", "value": "0"},
     {"key": "nodeToken", "value": ""},
     {"key": "nodeCredential", "value": ""},
+    {"key": "generation", "value": "0"},
     {"key": "wrongToken", "value": "not-a-token"}
   ],
   "event": [
@@ -392,8 +393,30 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "exec": ["pm.test(\"200\", () => pm.response.to.have.status(200));"]
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set(\"generation\", pm.response.json().generation);"
+                ]
               }
+            }
+          ]
+        },
+        {
+          "name": "Report the observed state",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/nodes/me/observed",
+            "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "{{nodeCredential}}", "type": "string"}]},
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"generation\": {{generation}},\n  \"deployments\": [],\n  \"routed_deployment_ids\": [],\n  \"proxy_error\": null\n}",
+              "options": {"raw": {"language": "json"}}
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {"type": "text/javascript", "exec": ["pm.test(\"200\", () => pm.response.to.have.status(200));"]}
             }
           ]
         }

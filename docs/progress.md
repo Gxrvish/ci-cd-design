@@ -9,7 +9,7 @@
   - 3c-1 (2026-11-08): the runner's API client and its log upload;
   - 2026-11-08, between 3c-1 and 3c-2: seed data moved out of the migrations (you asked);
   - 3c-2 (2026-11-14): the executor, the `cfnode` program and its container, `make register` and Gitea. A commit pushed to Gitea now builds end to end;
-  - slice 4: next.
+  - slice 4, the agent and app routes, in three parts: 4a (2026-11-21) deployments in the API: a succeeded build creates one, a node reads it, its agent's report makes it live; 4b, the agent: next; 4c, Nginx routes and Compose.
 - M0: done 2026-11-06 (gates, lab, `docs/learning-log.md`). Its explain-back was skipped; the questions stay in the lab sheet.
 - Gate A (research): approved 2026-11-05. Report: `docs/research/gate-a.md`.
 - Gate B (architecture): approved 2026-11-06, all 3 parts. The part 3 amendments to earlier documents are applied.
@@ -130,6 +130,14 @@
   - pinned: `gitea/gitea:28.3.0-rootless` (SQLite; sign-up is off, so accounts come from its command line), and `alpine:3.23.8` for the runner's image;
   - fixed on the way: only migrate builds the control-plane image now. Before, each `make up` could recreate the api (`local-setup.md`);
   - `[RAN]` a real build in 3 s; the three failures; a cancelled build's process is gone at once; 9 planted bugs, each caught by a test.
+- 2026-11-21: M1 slice 4a, deployments in the API (your "go" on the slice 4 plan, with its three defaults):
+  - every app listens on `PORT=8080` and answers health checks at `/` in M1; a project setting later;
+  - `POST /api/node-tokens` brought forward from M4, like runner tokens;
+  - stop old, start new, as approved: D1 stops the live deployment at once (D4 and D5 with no grace period). The trigger still checks every transition;
+  - D1 runs inside `complete_job`'s transaction. An environment goes to the node whose agent polled last; its /27 comes from `CF_APP_NETWORKS` (10.42.0.0/16, clear of this host's networks `[RAN]`), numbered by its id;
+  - D1 and agent reports lock the node's row first, so they never interleave. The desired state is read in one snapshot (REPEATABLE READ), so its generation matches its contents;
+  - each project gets its hostname `<slug>.cloudforge.localhost` (a `domain` row) when it is created;
+  - `[RAN]` a real build deployed on a hand-registered node `demo-4a`; a hand report made it live, with its route; 14 planted bugs, each caught by a test.
 - 2026-11-07: documentation pass, no new features (you asked). Docstrings and comments in Python, Go and the config files, with no behavior change: Python syntax trees and Go token streams are identical to before. Migrations are untouched, because applied files are checksummed.
 
 ## Open questions (not blocking)
@@ -156,4 +164,4 @@
 
 ## Next step
 
-1. Slice 4, when you say `go`: the agent (`cfnode agent`), the M1 deployment shortcut (a succeeded build creates the deployment), and Nginx routes for apps. I explain the plan first.
+1. Slice 4b, when you say `go`: the agent (`cfnode agent`): a Docker client over the Unix socket (stdlib HTTP), networks, containers with ADR-0012's flags, health checks, reports. It starts with a 5-minute demo of the Docker API with `curl --unix-socket`.
