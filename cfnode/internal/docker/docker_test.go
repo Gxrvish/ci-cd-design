@@ -90,8 +90,9 @@ func TestRunStartsTheContainerWithADR0012sProtections(t *testing.T) {
 func TestAppsNeverRunAsRoot(t *testing.T) {
 	for imageUser, want := range map[string]string{
 		"": fallbackUser, "root": fallbackUser, "0": fallbackUser, "0:0": fallbackUser,
-		"app":  fallbackUser, // a name could be uid 0 in the image's own /etc/passwd
-		"1000": "1000", "1000:1000": "1000:1000",
+		"app":    fallbackUser, // a name could be uid 0 in the image's own /etc/passwd
+		"1000:0": fallbackUser, // root's group
+		"1000":   "1000:1000", "1000:1000": "1000:1000",
 	} {
 		if got := appUser(imageUser); got != want {
 			t.Errorf("appUser(%q) = %q; want %q", imageUser, got, want)

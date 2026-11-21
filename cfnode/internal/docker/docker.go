@@ -136,14 +136,24 @@ func (c *Client) Run(ctx context.Context, spec Spec) error {
 	return c.call(ctx, http.MethodPost, "/containers/"+spec.Name+"/start", nil, nil, nil)
 }
 
-// appUser keeps the image's user only when it is a number other than 0, such as "1000" or "1000:1000". A name,
-// even "app", could still be uid 0 in the image's own /etc/passwd, which the image's author controls.
+// appUser is the uid:gid an app runs as: the image's own when both are numbers other than 0, such as "1000:1000".
+// "1000" alone becomes "1000:1000", because Docker would add group 0, root's group [RAN]. A name, even "app", could
+// be uid 0 in the image's own /etc/passwd, which the image's author controls: anything else runs as 10001:10001.
 func appUser(imageUser string) string {
-	uid, _, _ := strings.Cut(imageUser, ":") // like Python's str.partition(":")
-	if n, err := strconv.Atoi(uid); err == nil && n > 0 {
-		return imageUser
+	uid, gid, found := strings.Cut(imageUser, ":") // like Python's str.partition(":")
+	if !found {
+		gid = uid
+	}
+	if positive(uid) && positive(gid) {
+		return uid + ":" + gid
 	}
 	return fallbackUser
+}
+
+// positive tells whether s is a whole number above 0.
+func positive(s string) bool {
+	n, err := strconv.Atoi(s)
+	return err == nil && n > 0
 }
 
 // Containers lists the containers that carry the label, running or not.
