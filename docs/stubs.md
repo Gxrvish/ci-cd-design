@@ -30,4 +30,5 @@ Every shortcut in the code, and when it goes away. Remove a row when its replace
 | M1 slice 4a | every app listens on `PORT=8080`, answers health checks at `/`, and gets the production limits | a project setting, when the first app needs another port | the fixture app follows them |
 | M1 slice 4a | the API keeps no health facts, `routed_deployment_ids` or `proxy_error` from reports, and nothing fails a deployment pending for 10 min (D3) | M2 (the Worker, the grace period); M6 (the dashboard shows them) | the agent logs them |
 | M1 slice 4a | `POST /api/node-tokens` needs no platform admin | M4 (ADR-0015) | the API only listens on this machine |
+| M1 slice 4b | an app's only writable path is `/tmp`, a 64 MiB tmpfs | M5: each strategy declares its writable paths (ADR-0012) | the fixture app writes nothing |
 | M1 slice 3 | the registry has one shared `runner` account (htpasswd) that can push to and pull from every repository | M8: job-scoped registry tokens (ADR-0009) | one organization and one runner |

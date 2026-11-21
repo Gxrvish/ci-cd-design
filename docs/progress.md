@@ -9,7 +9,7 @@
   - 3c-1 (2026-11-08): the runner's API client and its log upload;
   - 2026-11-08, between 3c-1 and 3c-2: seed data moved out of the migrations (you asked);
   - 3c-2 (2026-11-14): the executor, the `cfnode` program and its container, `make register` and Gitea. A commit pushed to Gitea now builds end to end;
-  - slice 4, the agent and app routes, in three parts: 4a (2026-11-21) deployments in the API: a succeeded build creates one, a node reads it, its agent's report makes it live; 4b, the agent: next; 4c, Nginx routes and Compose.
+  - slice 4, the agent and app routes, in three parts: 4a (2026-11-21) deployments in the API: a succeeded build creates one, a node reads it, its agent's report makes it live; 4b, the agent, in two commits: 4b-1 (2026-11-21) its Docker client, 4b-2 the agent loop: next; 4c, Nginx routes and Compose.
 - M0: done 2026-11-06 (gates, lab, `docs/learning-log.md`). Its explain-back was skipped; the questions stay in the lab sheet.
 - Gate A (research): approved 2026-11-05. Report: `docs/research/gate-a.md`.
 - Gate B (architecture): approved 2026-11-06, all 3 parts. The part 3 amendments to earlier documents are applied.
@@ -138,6 +138,12 @@
   - D1 and agent reports lock the node's row first, so they never interleave. The desired state is read in one snapshot (REPEATABLE READ), so its generation matches its contents;
   - each project gets its hostname `<slug>.cloudforge.localhost` (a `domain` row) when it is created;
   - `[RAN]` a real build deployed on a hand-registered node `demo-4a`; a hand report made it live, with its route; 14 planted bugs, each caught by a test.
+- 2026-11-21: M1 slice 4b-1, the agent's Docker client (`cfnode/internal/docker`):
+  - the lab first `[RAN]`: Docker 29.9.3 answers plain HTTP on `/var/run/docker.sock` (API 1.56). A pull by digest needs the registry login in the `X-Registry-Auth` header. A container created with ADR-0012's flags ran as uid 10001, with a read-only root, a writable `/tmp` and no capabilities, and the host reached it at its IP;
+  - API version pinned to 1.44 (Docker 25), so a daemon upgrade can't change the answers;
+  - an image keeps its USER only when it is a number other than 0; anything else runs as 10001:10001, because a name could be uid 0 in the image's own `/etc/passwd` (stricter than ADR-0012's wording);
+  - Docker restarts an app that stops (`unless-stopped`); logs are capped at 2 × 10 MB;
+  - `[RAN]` against the real daemon and registry: network, pull (refused without the login), run, list by label, remove twice, network removed. 10 planted bugs, each caught by a test.
 - 2026-11-07: documentation pass, no new features (you asked). Docstrings and comments in Python, Go and the config files, with no behavior change: Python syntax trees and Go token streams are identical to before. Migrations are untouched, because applied files are checksummed.
 
 ## Open questions (not blocking)
@@ -164,4 +170,4 @@
 
 ## Next step
 
-1. Slice 4b, when you say `go`: the agent (`cfnode agent`): a Docker client over the Unix socket (stdlib HTTP), networks, containers with ADR-0012's flags, health checks, reports. It starts with a 5-minute demo of the Docker API with `curl --unix-socket`.
+1. Slice 4b-2, when you say `go`: the agent loop (`cfnode agent`): every 2 s, read the desired state, create networks and containers, remove the unlisted ones, check health (3 good answers; 120 s at most), and report. Then a live run that turns a real build into a healthy container.

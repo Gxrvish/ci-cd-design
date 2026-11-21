@@ -1,6 +1,6 @@
 # Codebase map
 
-The code that exists today: what it does, how it runs, and where to look. Updated 2026-11-21, after M1 slice 4a.
+The code that exists today: what it does, how it runs, and where to look. Updated 2026-11-21, after M1 slice 4b-1.
 
 - This page covers only the code that exists. The full design is in `docs/architecture/overview.md`.
 - Update this page in the same delivery whenever a component, a flow or a file's role changes (CLAUDE.md).
@@ -167,6 +167,7 @@ For each important file: what it owns, what it talks to, why it is built this wa
 | `internal/runner/loop_test.go` | 6 acceptance tests on a fake clock | `loop.go` | a minute of polling takes milliseconds | you change the loop |
 | `internal/build/build.go` | `Checkout`, `Login`, `Image` | git, buildkitd (Unix socket), the registry through buildkitd | the runner talks to buildkitd only, never to Docker (ADR-0008) | a checkout, build or push fails |
 | `internal/build/build_test.go` | checkout tests; the BuildKit test | `build.go`; buildkitd and the registry | the BuildKit test needs the stack, so `make test` runs it | you change the build engine |
+| `internal/docker/docker.go`, with `docker_test.go` | the agent's Docker client: pull, run, list, remove; networks | dockerd, over `/var/run/docker.sock` | plain HTTP with the standard library, no SDK (M1 plan); `Run` is the one place that applies ADR-0012's flags | a container won't start, or runs with the wrong flags |
 
 `go.mod` names the module `cloudforge/cfnode` and pins BuildKit v0.34.2. `Dockerfile` is the runner's image:
 Alpine, git, and the binary that `make cfnode` built. The task sheet `docs/you-build-it/m1-claim-loop.md` walks
@@ -217,6 +218,7 @@ registration_token ──spent by──▶ runner ◀───────┘ jo
 | Time limit | a context that cancels itself after the claim's `timeout_s`; git and the build stop with it | `Builder.build` |
 | Dropped attempt | an attempt that ends without a completion: it was fenced, or its runner is stopping | `Builder.run` |
 | Function value | a struct field that holds a function, like a Python attribute that holds a callable | `Builder.Checkout`, `Builder.Image` |
+| Docker Engine API | the daemon's HTTP API on a Unix socket; the `docker` command is one of its clients | `internal/docker` |
 | Desired state | what a node should run, written by the control plane; the agent makes Docker and Nginx match it | `deployments.desired_state` |
 | Generation | the version of a node's desired state, +1 at each change; a report names the one it answers | `node.desired_generation` |
 
