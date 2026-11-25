@@ -60,7 +60,7 @@ The user's goal: understand the architecture, know why each important piece exis
 - `cfnode/`: the Go binary for runner and agent (`cmd/cfnode`: the program, `cfnode runner`, `cfnode agent` and `cfnode register`; `internal/api`: the node API's types and HTTP client; `internal/runner`: the claim loop, the executor and the log upload; `internal/build`: checkout, BuildKit build and push; `internal/agent`: the agent's rounds and health checks; `internal/docker`: its Docker client). `Dockerfile`: the runner's image.
 - `docs/you-build-it/`: one task sheet per YOU BUILD IT piece: the rules, the Go or SQL needed, how the tests work.
 - `control-plane/`: the Python API (`cloudforge/`), SQL migrations (`migrations/`), seed data (`seeds/`) and tests (`tests/`).
-- `infrastructure/`: PostgreSQL init SQL, Nginx config. `docker-compose.yml` and `Makefile`: the local stack.
+- `infrastructure/`: PostgreSQL init SQL, Nginx config (`console.conf`, and `apps.conf` for the apps). `docker-compose.yml` and `Makefile`: the local stack.
 - `docs/stubs.md`: every shortcut in the code and the milestone that replaces it.
 - `postman/`: a Postman collection of the HTTP API. Any request works alone: a collection script first creates the demo data it needs.
 - `docs/api/dashboard.md`: dashboard API plan (conventions, roles, endpoints per milestone). FastAPI generates the exact schema.
@@ -73,8 +73,8 @@ Ubuntu 22.04, kernel 6.8, cgroup v2, rootful Docker 29.9 (overlay2 on ext4), bui
 
 ## Commands
 
-- Local stack: `make up` (builds `cfnode`, starts the api, registers the runner once, starts the rest; then `http://cloudforge-console.localhost:8080/healthz`, and Gitea at `http://127.0.0.1:3000`), `make test` (Python, Go, then the BuildKit test beside buildkitd with no network; buildkitd needs the internet for its first `busybox` pull), `make down`.
-- Go only: `make test-go` (host Go 1.26: gofmt, vet, tests with `-race`), `make cfnode` (builds `cfnode/bin/cfnode`). Runner log: `docker compose logs runner`.
+- Local stack: `make up` (builds `cfnode`, starts the api, registers the runner and the agent once, starts the rest; then `http://cloudforge-console.localhost:8080/healthz`, each deployed app at `http://<slug>.cloudforge.localhost:8080`, and Gitea at `http://127.0.0.1:3000`), `make test` (Python, Go, then the BuildKit test beside buildkitd with no network; buildkitd needs the internet for its first `busybox` pull), `make down`.
+- Go only: `make test-go` (host Go 1.26: gofmt, vet, tests with `-race`), `make cfnode` (builds `cfnode/bin/cfnode`). Logs: `docker compose logs runner`, `docker compose logs agent`.
 - Postman collection against the running stack (it creates rows):
   `docker run --rm --network host -v "$PWD/postman:/etc/newman:ro" postman/newman:6.1.3-alpine run cloudforge.postman_collection.json --color off`
 - Schema check (throwaway PostgreSQL 18, no network, removed afterwards), from `docs/architecture/`:

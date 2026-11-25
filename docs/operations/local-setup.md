@@ -75,7 +75,7 @@ Spec 18, with one change `[OUR DECISION]`: `cfnode/` instead of `runner/`, becau
 | registry | `registry:2.8.3` | cf-build; published `127.0.0.1:5000` | htpasswd file | M1 |
 | buildkitd | `infrastructure/buildkit/`: `moby/buildkit:v0.34.2-rootless` with uid 61000; ADR-0009 flags | cf-build | none | M1 |
 | runner | `cfnode/Dockerfile`: Alpine with git and the `cfnode` binary, built on the host; uid 61000 | cf-edge; buildkitd's socket on a shared volume | runner credential, registry login | M1 |
-| agent | cfnode image, Docker socket, host network | host | agent credential, registry login | M1 |
+| agent | cfnode image, uid 61000 in the Docker socket's group (`CF_DOCKER_GID` in `.env`), host network | host | agent credential, registry login | M1 |
 | gitea | `gitea/gitea:28.3.0-rootless` with SQLite; sign-up is off, so accounts come from `gitea admin user create`; published `127.0.0.1:3000` | cf-edge | none | M1 (webhooks from M3) |
 | smee | smee-client | cf-edge | channel URL | M3 |
 | object storage | chosen in M4 | cf-control | its keys | M4 |
@@ -100,7 +100,8 @@ Pinned on 2026-11-14: `gitea/gitea:28.3.0-rootless`, and `alpine:3.23.8` for the
 
 - **The agent uses the host network.** It already holds the Docker socket, so it is root-equivalent (threat model, residual risk 5).
   - From the host it can reach every app container for health checks without joining their networks.
-  - It calls the API through Nginx on `127.0.0.1`, with the `Host` header set, so no `.localhost` name lookup is involved.
+  - It calls the API through Nginx, at `cloudforge-console.localhost:8080`. On the host network the host's resolver answers that name: systemd-resolved here `[RAN]` (`docs/stubs.md`).
+  - It writes Nginx's routes into the volume `nginx-routes`, which Nginx includes through `infrastructure/nginx/apps.conf`.
 - **The runner never joins cf-control.** It clones hostile repositories, so even a bug in Git can't reach PostgreSQL directly.
   - It calls the api at `http://api:8000`, on cf-edge, and fetches from `http://gitea:3000` `[OUR DECISION]`.
   - It reaches buildkitd only through the socket on their shared volume, and never the registry: buildkitd pushes.
@@ -126,14 +127,14 @@ All files live in `secrets/`, which is git-ignored.
 
 | Target | Does | From |
 |---|---|---|
-| `init` | idempotent: creates the missing secrets. From M5 also the buildkitd state filesystem (sudo, ADR-0009: a 20 GiB file at `/var/lib/cloudforge/buildkit.img`; until then a volume, `docs/stubs.md`) | M1 |
+| `init` | idempotent: creates the missing secrets, and adds the Docker socket's group id to `.env` once (`docker-gid`). From M5 also the buildkitd state filesystem (sudo, ADR-0009: a 20 GiB file at `/var/lib/cloudforge/buildkit.img`; until then a volume, `docs/stubs.md`) | M1 |
 | `up`, `down` | build `cfnode`, start the api, run `register`, then start the rest (from M5: first mount the build filesystem if it isn't mounted, no fstab edit); stop, keeping volumes | M1 |
-| `register` | once per credential file: ask the dashboard API for a one-time token, and let `cfnode register` trade it for the runner's credential (the agent's from slice 4). `up` runs it | M1 |
+| `register` | once per credential file: ask the dashboard API for a one-time token, and let `cfnode register runner` or `agent` trade it for that credential. `up` runs it | M1 |
 | `cfnode` | build `cfnode/bin/cfnode` on the host, without cgo, so that it runs on Alpine | M1 |
 | `demo` | from nothing to a working URL: `init`, `up`, `register`, push the fixture to Gitea, create the project, build, print the URL | M1 |
 | `test`, `contracts` | unit and integration tests: Python in a container, Go on the host, then cfnode's BuildKit test in the `test-build` container beside buildkitd, with no network (threat 32); validate `contracts/v1.yaml` | M1 |
 | `chaos`, `e2e` | the 10 failure scenarios; the whole workflow | M2, M4 |
-| `clean` | after asking: `down`, remove the volumes, and delete the runner's credential, which belonged to that database | M1 |
+| `clean` | after asking: `down`, remove the volumes, and delete the runner's and the agent's credentials, which belonged to that database | M1 |
 
 Linters: `ruff` for Python, `go vet` and `gofmt` for Go, both run by `make test`.
 

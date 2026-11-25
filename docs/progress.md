@@ -9,7 +9,8 @@
   - 3c-1 (2026-11-08): the runner's API client and its log upload;
   - 2026-11-08, between 3c-1 and 3c-2: seed data moved out of the migrations (you asked);
   - 3c-2 (2026-11-14): the executor, the `cfnode` program and its container, `make register` and Gitea. A commit pushed to Gitea now builds end to end;
-  - slice 4, the agent and app routes, in three parts: 4a (2026-11-21) deployments in the API: a succeeded build creates one, a node reads it, its agent's report makes it live; 4b, the agent, in two commits (2026-11-21): 4b-1 its Docker client, 4b-2 the agent loop; 4c, Nginx routes and the agent in Compose: next.
+  - slice 4, the agent and app routes, in three parts: 4a (2026-11-21) deployments in the API: a succeeded build creates one, a node reads it, its agent's report makes it live; 4b, the agent, in two commits (2026-11-21): 4b-1 its Docker client, 4b-2 the agent loop; 4c (2026-11-25), Nginx routes and the agent in Compose. Slice 4 is done: a push to Gitea answers at `http://<slug>.cloudforge.localhost:8080`;
+  - slice 5: next.
 - M0: done 2026-11-06 (gates, lab, `docs/learning-log.md`). Its explain-back was skipped; the questions stay in the lab sheet.
 - Gate A (research): approved 2026-11-05. Report: `docs/research/gate-a.md`.
 - Gate B (architecture): approved 2026-11-06, all 3 parts. The part 3 amendments to earlier documents are applied.
@@ -138,6 +139,13 @@
   - D1 and agent reports lock the node's row first, so they never interleave. The desired state is read in one snapshot (REPEATABLE READ), so its generation matches its contents;
   - each project gets its hostname `<slug>.cloudforge.localhost` (a `domain` row) when it is created;
   - `[RAN]` a real build deployed on a hand-registered node `demo-4a`; a hand report made it live, with its route; 14 planted bugs, each caught by a test.
+- 2026-11-25: M1 slice 4c, Nginx routes and the agent in Compose:
+  - the agent writes only the map's lines (`<hostname> cf-d<id>:<port>;`) into a volume; the rest of the configuration is `infrastructure/nginx/apps.conf`, in the repository. A hostname with characters other than `a-z0-9.-` is left out, so it can't end a map line;
+  - `nginx -t` runs inside Nginx through Docker's exec API, and a reload is a SIGHUP; a failed test puts the old file back. Nginx joins each `cf-env-<id>` network, and leaves it before the network goes;
+  - you chose the `docker` group over uid 0 (same power over the machine, as discussed): the agent stays uid 61000. `make init` writes the socket's group id into `.env` once, as `CF_DOCKER_GID`, because Compose reads `.env` for every command;
+  - `make register` registers the agent too (`cfnode register runner|agent`, one pattern rule);
+  - `[RAN]` with the stack: the agent ran as `uid=61000 gid=61000 groups=139,61000`; a build of `hello-web-2` answered 200 at its URL 13.4 s after the request; an unknown host got 404; a redeploy left the app down for about 9 s (the stop old, start new shortcut); 10 planted bugs, each caught by a test;
+  - the scratch folder was wiped between sessions: the credential of the hand-made node `demo-4a` and the Gitea test password are gone. Their data stays in the dev database until `make clean`.
 - 2026-11-21: M1 slice 4b-2, the agent loop (`cfnode agent`, `cfnode/internal/agent`):
   - a round every 2 s, in the contract's order: desired state, networks, containers, health checks, report. Nothing on disk: the containers' labels say what runs;
   - health: 3 good answers in a row, healthy; not healthy within 120 s, or 3 bad answers after it was, unhealthy. Probes follow no redirect: a hostile app could otherwise point the agent, root on the host's network, anywhere;
@@ -177,4 +185,4 @@
 
 ## Next step
 
-1. Slice 4c, when you say `go`: Nginx routes for apps (the agent renders the `map`, tests it with `nginx -t`, reloads, and connects Nginx to each environment's network), the agent in Compose, and `make register` for it. Then `http://<slug>.cloudforge.localhost:8080` answers. I explain the plan first.
+1. Slice 5, when you say `go`: `make demo` (the fixture app in Gitea, from nothing to a working URL), then break it (kill the runner mid-build), review, the 5 explain-back questions, the real-world note and the learning log. I explain the plan first.

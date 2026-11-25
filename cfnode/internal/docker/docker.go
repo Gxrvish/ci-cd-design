@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -208,6 +209,68 @@ func (c *Client) RemoveNetwork(ctx context.Context, name string) error {
 		return nil
 	}
 	return err
+}
+
+// AttachedNetworks returns the names of the networks the container has joined.
+func (c *Client) AttachedNetworks(ctx context.Context, container string) ([]string, error) {
+	var inspect struct {
+		NetworkSettings struct{ Networks map[string]struct{} }
+	}
+	if err := c.call(ctx, http.MethodGet, "/containers/"+container+"/json", nil, nil, &inspect); err != nil {
+		return nil, err
+	}
+	var names []string
+	for name := range inspect.NetworkSettings.Networks {
+		names = append(names, name)
+	}
+	return names, nil
+}
+
+// Connect makes a running container join a network, like `docker network connect`.
+func (c *Client) Connect(ctx context.Context, network, container string) error {
+	return c.call(ctx, http.MethodPost, "/networks/"+network+"/connect", nil, map[string]any{"Container": container}, nil)
+}
+
+// Disconnect makes a container leave a network.
+func (c *Client) Disconnect(ctx context.Context, network, container string) error {
+	body := map[string]any{"Container": container, "Force": true}
+	return c.call(ctx, http.MethodPost, "/networks/"+network+"/disconnect", nil, body, nil)
+}
+
+// Exec runs cmd in a running container, like `docker exec`, and returns its exit code and output, stdout and
+// stderr together. Without a terminal, the daemon puts an 8-byte header before each piece of output: the stream
+// (1 stdout, 2 stderr), three zero bytes, and the piece's length. Exec removes them.
+func (c *Client) Exec(ctx context.Context, container string, cmd []string) (int, string, error) {
+	var created struct {
+		ID string `json:"Id"`
+	}
+	body := map[string]any{"Cmd": cmd, "AttachStdout": true, "AttachStderr": true}
+	if err := c.call(ctx, http.MethodPost, "/containers/"+container+"/exec", nil, body, &created); err != nil {
+		return 0, "", err
+	}
+	resp, err := c.do(ctx, http.MethodPost, "/exec/"+created.ID+"/start", nil, map[string]any{"Detach": false}, nil)
+	if err != nil {
+		return 0, "", err
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16)) // ends when the command does
+	resp.Body.Close()
+	if err != nil {
+		return 0, "", err
+	}
+	var output strings.Builder
+	for len(raw) >= 8 {
+		size := min(int(binary.BigEndian.Uint32(raw[4:8])), len(raw)-8)
+		output.Write(raw[8 : 8+size])
+		raw = raw[8+size:]
+	}
+	var done struct{ ExitCode int }
+	err = c.call(ctx, http.MethodGet, "/exec/"+created.ID+"/json", nil, nil, &done)
+	return done.ExitCode, output.String(), err
+}
+
+// Signal sends a signal to a container's main process, such as HUP, which makes Nginx reload its configuration.
+func (c *Client) Signal(ctx context.Context, container, signal string) error {
+	return c.call(ctx, http.MethodPost, "/containers/"+container+"/kill", url.Values{"signal": {signal}}, nil, nil)
 }
 
 // call sends one request, and decodes the JSON answer into out unless out is nil.

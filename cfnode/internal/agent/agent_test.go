@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -40,12 +43,18 @@ func (f *fakeAPI) Observe(_ context.Context, seen api.ObservedState) error {
 	return nil
 }
 
-// fakeDocker keeps networks and containers in maps. A container it runs is running at 10.42.0.34.
+// fakeDocker keeps networks and containers in maps. A container it runs is running at 10.42.0.34. Its Nginx
+// answers `nginx -t` with execCode and execOutput.
 type fakeDocker struct {
 	networks   map[string]string           // name: subnet
 	containers map[string]docker.Container // by id
 	started    []docker.Spec
 	pullErr    error
+	joined     map[string]bool // the networks Nginx has joined
+	execCode   int
+	execOutput string
+	execs      int
+	signals    []string
 }
 
 func (f *fakeDocker) Networks(context.Context, string) ([]string, error) {
@@ -62,6 +71,9 @@ func (f *fakeDocker) CreateNetwork(_ context.Context, name, subnet string) error
 }
 
 func (f *fakeDocker) RemoveNetwork(_ context.Context, name string) error {
+	if f.joined[name] {
+		return errors.New("network has active endpoints")
+	}
 	for _, c := range f.containers {
 		if _, attached := c.NetworkSettings.Networks[name]; attached {
 			return errors.New("network has active endpoints")
@@ -94,6 +106,34 @@ func (f *fakeDocker) Remove(_ context.Context, id string) error {
 	return nil
 }
 
+func (f *fakeDocker) AttachedNetworks(context.Context, string) ([]string, error) {
+	var names []string
+	for name := range f.joined {
+		names = append(names, name)
+	}
+	return names, nil
+}
+
+func (f *fakeDocker) Connect(_ context.Context, network, _ string) error {
+	f.joined[network] = true
+	return nil
+}
+
+func (f *fakeDocker) Disconnect(_ context.Context, network, _ string) error {
+	delete(f.joined, network)
+	return nil
+}
+
+func (f *fakeDocker) Exec(context.Context, string, []string) (int, string, error) {
+	f.execs++
+	return f.execCode, f.execOutput, nil
+}
+
+func (f *fakeDocker) Signal(_ context.Context, _, signal string) error {
+	f.signals = append(f.signals, signal)
+	return nil
+}
+
 // running is a container of deployment id, on network, as Docker lists it.
 func running(id int64, network string) docker.Container {
 	c := docker.Container{ID: fmt.Sprintf("cf-d%d", id), Labels: map[string]string{Label: fmt.Sprint(id)}, State: "running"}
@@ -107,14 +147,15 @@ var deployment1 = api.Deployment{
 }
 
 // newAgent is an agent whose desired state is deployment 1 on cf-env-1, at generation 4, and whose health checks
-// answer good while *good is true.
-func newAgent(good *bool) (*Agent, *fakeAPI, *fakeDocker) {
+// answer good while *good is true. Its routes file is in a new temporary folder.
+func newAgent(t *testing.T, good *bool) (*Agent, *fakeAPI, *fakeDocker) {
 	desired := api.DesiredState{Generation: 4, Networks: []api.Network{{Name: "cf-env-1", Subnet: "10.42.0.32/27"}},
 		Deployments: []api.Deployment{deployment1}}
 	control := &fakeAPI{desired: desired}
-	daemon := &fakeDocker{networks: map[string]string{}, containers: map[string]docker.Container{}}
+	daemon := &fakeDocker{networks: map[string]string{}, containers: map[string]docker.Container{}, joined: map[string]bool{}}
 	probe := func(context.Context, string) bool { return *good }
-	return &Agent{API: control, Docker: daemon, Probe: probe}, control, daemon
+	nginx := Nginx{Container: "nginx", File: filepath.Join(t.TempDir(), "apps.conf")}
+	return &Agent{API: control, Docker: daemon, Probe: probe, Nginx: nginx}, control, daemon
 }
 
 // healths returns the health reported for deployment 1, report after report.
@@ -128,8 +169,9 @@ func healths(control *fakeAPI) []string {
 
 func TestARoundRunsWhatIsListedAndRemovesTheRest(t *testing.T) {
 	good := true
-	a, control, daemon := newAgent(&good)
+	a, control, daemon := newAgent(t, &good)
 	daemon.networks["cf-env-9"] = "10.42.1.32/27"
+	daemon.joined["cf-env-9"] = true
 	daemon.containers["cf-d9"] = running(9, "cf-env-9") // a deployment that is no longer listed
 
 	if err := a.round(t.Context()); err != nil {
@@ -142,7 +184,10 @@ func TestARoundRunsWhatIsListedAndRemovesTheRest(t *testing.T) {
 		t.Errorf("started %+v; want %+v", daemon.started, wantSpec)
 	}
 	if want := map[string]string{"cf-env-1": "10.42.0.32/27"}; !reflect.DeepEqual(daemon.networks, want) {
-		t.Errorf("networks %v; want %v: cf-env-9 goes once its container is gone", daemon.networks, want)
+		t.Errorf("networks %v; want %v: cf-env-9 goes once its container and Nginx are gone", daemon.networks, want)
+	}
+	if want := map[string]bool{"cf-env-1": true}; !reflect.DeepEqual(daemon.joined, want) {
+		t.Errorf("Nginx joined %v; want %v", daemon.joined, want)
 	}
 	if _, ok := daemon.containers["cf-d9"]; ok {
 		t.Error("cf-d9 still runs; want it removed")
@@ -156,7 +201,7 @@ func TestARoundRunsWhatIsListedAndRemovesTheRest(t *testing.T) {
 
 func TestHealthyAfter3GoodAnswersAndUnhealthyAfter3Bad(t *testing.T) {
 	good := true
-	a, control, _ := newAgent(&good)
+	a, control, _ := newAgent(t, &good)
 
 	for range 4 { // the first round starts the container; each later one checks it once
 		a.round(t.Context())
@@ -175,7 +220,7 @@ func TestHealthyAfter3GoodAnswersAndUnhealthyAfter3Bad(t *testing.T) {
 func TestUnhealthyWhenNotHealthyWithin120Seconds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		good := false
-		a, control, _ := newAgent(&good)
+		a, control, _ := newAgent(t, &good)
 
 		a.round(t.Context()) // starts it
 		time.Sleep(120 * time.Second)
@@ -191,7 +236,7 @@ func TestUnhealthyWhenNotHealthyWithin120Seconds(t *testing.T) {
 
 func TestFailuresToStartOrToKeepRunningAreReportedAsExited(t *testing.T) {
 	good := true
-	a, control, daemon := newAgent(&good)
+	a, control, daemon := newAgent(t, &good)
 	daemon.pullErr = errors.New("manifest unknown")
 
 	a.round(t.Context())
@@ -211,7 +256,7 @@ func TestFailuresToStartOrToKeepRunningAreReportedAsExited(t *testing.T) {
 func TestRunGoesOnAfterFailuresAndStopsOnARefusedCredential(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		good := true
-		a, control, _ := newAgent(&good)
+		a, control, _ := newAgent(t, &good)
 		start := time.Now()
 		control.fail = func() error {
 			if time.Since(start) > 5*time.Second {
@@ -250,5 +295,50 @@ func TestProbeCountsARedirectAsGoodWithoutFollowingIt(t *testing.T) {
 	}
 	if Probe(t.Context(), app.URL+"/broken") {
 		t.Error("a 500 should be bad")
+	}
+}
+
+func TestRoutesAreTestedAndReloadedOnlyWhenTheyChange(t *testing.T) {
+	good := true
+	a, control, daemon := newAgent(t, &good)
+	control.desired.Routes = []api.Route{
+		{Hostname: "hello.cloudforge.localhost", DeploymentID: 1},
+		{Hostname: "evil.localhost; include /etc/shadow", DeploymentID: 1}, // could end the map line: left out
+	}
+
+	a.round(t.Context())
+	a.round(t.Context())
+
+	routes, _ := os.ReadFile(a.Nginx.File)
+	if want := "hello.cloudforge.localhost cf-d1:8080;\n"; !strings.HasSuffix(string(routes), "\n"+want) ||
+		strings.Contains(string(routes), "evil") {
+		t.Errorf("routes file %q; want it to end with %q, and nothing else", routes, want)
+	}
+	if daemon.execs != 1 || !slices.Equal(daemon.signals, []string{"HUP"}) {
+		t.Errorf("%d tests, signals %q; want 1 test and 1 reload: the second round changes nothing", daemon.execs, daemon.signals)
+	}
+	if last := control.reports[1]; !slices.Equal(last.RoutedDeploymentIDs, []int64{1}) || last.ProxyError != nil {
+		t.Errorf("reported routes %v, proxy error %v; want [1], none", last.RoutedDeploymentIDs, last.ProxyError)
+	}
+}
+
+func TestAFailedNginxTestKeepsTheOldRoutes(t *testing.T) {
+	good := true
+	a, control, daemon := newAgent(t, &good)
+	os.WriteFile(a.Nginx.File, []byte("old routes\n"), 0o644)
+	daemon.execCode, daemon.execOutput = 1, "nginx: [emerg] host not found\n"
+	control.desired.Routes = []api.Route{{Hostname: "hello.cloudforge.localhost", DeploymentID: 1}}
+
+	a.round(t.Context())
+
+	routes, _ := os.ReadFile(a.Nginx.File)
+	report := control.reports[0]
+	if string(routes) != "old routes\n" || len(daemon.signals) != 0 {
+		t.Errorf("routes file %q, signals %q; want the old file back, and no reload", routes, daemon.signals)
+	}
+	if report.ProxyError == nil || *report.ProxyError != "nginx: [emerg] host not found" ||
+		report.RoutedDeploymentIDs == nil || len(report.RoutedDeploymentIDs) != 0 {
+		t.Errorf("reported %v, %v; want Nginx's error, and an empty list of routed deployments",
+			report.ProxyError, report.RoutedDeploymentIDs)
 	}
 }

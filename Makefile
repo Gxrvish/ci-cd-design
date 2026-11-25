@@ -10,9 +10,14 @@ SECRETS := secrets/pg_superuser_password secrets/pg_owner_password secrets/pg_ap
 -include .env
 CONSOLE := http://cloudforge-console.localhost:$(or $(CF_HTTP_PORT),8080)
 
-.PHONY: init up down register cfnode test test-go clean
+.PHONY: init docker-gid up down register cfnode test test-go clean
 
-init: $(SECRETS)
+init: $(SECRETS) docker-gid
+
+# The agent joins the group of the Docker socket, whose id differs between machines (docker-compose.yml). Compose
+# reads .env for every command, `make` or not. The line is added once; anything else in .env stays as it is.
+docker-gid:
+	@grep -qs '^CF_DOCKER_GID=' .env || echo "CF_DOCKER_GID=$$(stat -c %g /var/run/docker.sock)" >> .env
 
 # The folder is private to you; the files are readable inside the containers they are mounted into.
 secrets/%:
@@ -27,24 +32,29 @@ secrets/registry_htpasswd: secrets/registry_runner secrets/registry_agent
 		&& chmod 444 $@.new && mv -f $@.new $@
 	@echo "created $@"
 
-# The api first, because registering the runner needs it. Then everything else, with the runner.
+# The api first, because registering the runner and the agent needs it. Then everything else, with them.
 up: init cfnode
 	docker compose up --detach --build --wait nginx
 	@$(MAKE) --silent register
 	docker compose up --detach --build --wait
 
-down:
+down: docker-gid
 	docker compose down
 
-# Registers this machine's runner, once: its credential file is the proof. Needs the api (`make up` runs it).
-register: secrets/runner_credential
+# Registers this machine's runner and node, once each: the credential files are the proof. Needs the api.
+register: secrets/runner_credential secrets/agent_credential
 
-# A one-time token from the dashboard API, which `cfnode register` trades for the runner's credential (R1).
-# `| cfnode` is an order-only prerequisite: build the program first, but never register again because it changed.
-secrets/runner_credential: | cfnode
-	@token=$$(curl --fail --silent --show-error -H 'Content-Type: application/json' -d '{"pool": "trusted"}' \
-		$(CONSOLE)/api/orgs/default/runner-tokens | sed -E 's/.*"token":"([^"]+)".*/\1/') \
-	&& CF_API_URL=$(CONSOLE) CF_REGISTRATION_TOKEN=$$token cfnode/bin/cfnode register > $@.new \
+# Where each role gets its one-time token, and the token's request body.
+TOKEN_runner := /api/orgs/default/runner-tokens -d '{"pool": "trusted"}'
+TOKEN_agent := /api/node-tokens -d '{}'
+
+# A one-time token from the dashboard API, which `cfnode register` trades for a credential (R1). `$*` is the part
+# that `%` matched: runner or agent. `| cfnode` is an order-only prerequisite: build the program first, but never
+# register again because it changed.
+secrets/%_credential: | cfnode
+	@token=$$(curl --fail --silent --show-error -H 'Content-Type: application/json' $(CONSOLE)$(TOKEN_$*) \
+		| sed -E 's/.*"token":"([^"]+)".*/\1/') \
+	&& CF_API_URL=$(CONSOLE) CF_REGISTRATION_TOKEN=$$token cfnode/bin/cfnode register $* > $@.new \
 	&& chmod 444 $@.new && mv -f $@.new $@
 	@echo "created $@"
 
@@ -64,7 +74,7 @@ test-go:
 	cd cfnode && go vet ./... && go test -race ./...
 	cd cfnode && CGO_ENABLED=0 go test -c -o bin/build.test ./internal/build
 
-clean:
+clean: docker-gid
 	@printf 'Delete all CloudForge data: database, images, Git repositories? [y/N] ' && read answer && [ "$$answer" = y ]
 	docker compose down --volumes
-	rm -f secrets/runner_credential  # it belonged to the deleted database
+	rm -f secrets/runner_credential secrets/agent_credential  # they belonged to the deleted database

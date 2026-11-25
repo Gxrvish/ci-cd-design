@@ -2,16 +2,19 @@
 //
 //	cfnode runner    claims jobs from the control plane and builds them, until SIGINT or SIGTERM
 //	cfnode agent     runs this node's apps, as the control plane's desired state says, until SIGINT or SIGTERM
-//	cfnode register  trades a one-time registration token for a runner's credential, and prints it
+//	cfnode register runner|agent
+//	                 trades a one-time registration token for the credential of a runner, or of this machine's
+//	                 node, and prints it. Both are named after the machine
 //
 // Settings come from environment variables, and secrets from files in /run/secrets, where Compose mounts them
 // (docs/operations/local-setup.md):
 //
 //	CF_API_URL             all: the control plane's address, such as http://api:8000
-//	CF_REGISTRATION_TOKEN  register: the token from POST /api/orgs/{org}/runner-tokens
+//	CF_REGISTRATION_TOKEN  register: the token from POST /api/orgs/{org}/runner-tokens, or /api/node-tokens
 //	BUILDKIT_HOST          runner: buildkitd's address, such as unix:///run/user/61000/buildkit/buildkitd.sock
 //	CF_REGISTRY            runner: the registry that images go to, such as registry:5000;
 //	                       agent: the one they come from, as this machine's Docker daemon sees it: 127.0.0.1:5000
+//	CF_NGINX               agent: Nginx's container, such as cloudforge-nginx-1; the routes file is routesFile
 //	runner_credential      runner, a secret file: what `cfnode register` printed
 //	registry_runner        runner, a secret file: the password of the registry's account `runner`
 //	agent_credential       agent, a secret file: the node's credential
@@ -42,8 +45,9 @@ import (
 )
 
 const (
-	capacity    = 1                // jobs at once: what the runner registers, and what its loop allows
-	callTimeout = 10 * time.Second // the longest that one API call may take
+	capacity    = 1                   // jobs at once: what the runner registers, and what its loop allows
+	callTimeout = 10 * time.Second    // the longest that one API call may take
+	routesFile  = "/routes/apps.conf" // where the agent finds the volume that Nginx includes (docker-compose.yml)
 )
 
 // main is where the program starts, like Python's `if __name__ == "__main__":`.
@@ -64,16 +68,16 @@ func run(args []string) error {
 		return serve(ctx)
 	case "agent":
 		return runAgent(ctx)
-	case "register":
-		return register(ctx)
+	case "register runner", "register agent":
+		return register(ctx, args[1])
 	default:
-		return errors.New("usage: cfnode runner | cfnode agent | cfnode register")
+		return errors.New("usage: cfnode runner | cfnode agent | cfnode register runner|agent")
 	}
 }
 
-// register is `cfnode register`: it trades a registration token for the credential of a new runner, named after
-// this machine, and prints the credential (R1). Keep it: the control plane stores only its hash.
-func register(ctx context.Context) error {
+// register is `cfnode register runner|agent`: it trades a registration token for the credential of a new runner
+// or node, named after this machine, and prints the credential (R1). Keep it: the control plane stores only its hash.
+func register(ctx context.Context, role string) error {
 	env, err := settings("CF_API_URL", "CF_REGISTRATION_TOKEN")
 	if err != nil {
 		return err
@@ -83,8 +87,13 @@ func register(ctx context.Context) error {
 		return err
 	}
 	control := &api.Client{URL: env["CF_API_URL"], HTTP: &http.Client{Timeout: callTimeout}}
-	registration := api.Registration{Name: name, Capacity: capacity}
-	credential, err := control.Register(ctx, env["CF_REGISTRATION_TOKEN"], registration)
+	token := env["CF_REGISTRATION_TOKEN"]
+	var credential api.Credential
+	if role == "runner" {
+		credential, err = control.Register(ctx, token, api.Registration{Name: name, Capacity: capacity})
+	} else {
+		credential, err = control.RegisterNode(ctx, token, strings.ToLower(name)) // node names are lower case
+	}
 	if err != nil {
 		return err
 	}
@@ -133,7 +142,7 @@ func serve(ctx context.Context) error {
 // runAgent is `cfnode agent`: it runs this node's apps with the host's Docker daemon, until ctx is cancelled.
 // It needs the daemon's socket, so it can do what root can on this machine (threat model, residual risk 5).
 func runAgent(ctx context.Context) error {
-	env, err := settings("CF_API_URL", "CF_REGISTRY")
+	env, err := settings("CF_API_URL", "CF_REGISTRY", "CF_NGINX")
 	if err != nil {
 		return err
 	}
@@ -151,6 +160,7 @@ func runAgent(ctx context.Context) error {
 		Docker: docker.New("/var/run/docker.sock"),
 		Login:  docker.Auth{Username: "agent", Password: password, Server: env["CF_REGISTRY"]},
 		Probe:  agent.Probe,
+		Nginx:  agent.Nginx{Container: env["CF_NGINX"], File: routesFile},
 	}
 	slog.Info("agent started", "api", control.URL)
 	return node.Run(ctx)

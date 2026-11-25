@@ -59,6 +59,13 @@ type Observation struct {
 	Detail string `json:"detail,omitempty"` // why it exited, or failed to start
 }
 
+// RegisterNode trades a one-time node registration token for the credential of a new node, named name.
+func (c *Client) RegisterNode(ctx context.Context, token, name string) (Credential, error) {
+	var credential Credential
+	_, err := c.send(ctx, http.MethodPost, "/v1/nodes/register", token, map[string]string{"name": name}, &credential)
+	return credential, err
+}
+
 // Desired reads the desired state of the node whose credential the client holds.
 func (c *Client) Desired(ctx context.Context) (DesiredState, error) {
 	var desired DesiredState

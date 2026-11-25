@@ -1,6 +1,6 @@
 # Codebase map
 
-The code that exists today: what it does, how it runs, and where to look. Updated 2026-11-21, after M1 slice 4b-2.
+The code that exists today: what it does, how it runs, and where to look. Updated 2026-11-25, after M1 slice 4c.
 
 - This page covers only the code that exists. The full design is in `docs/architecture/overview.md`.
 - Update this page in the same delivery whenever a component, a flow or a file's role changes (CLAUDE.md).
@@ -14,8 +14,8 @@ CloudForge turns a Git commit into a running app with a URL. Three programs shar
    records: which builds exist, which runner builds which job, how each one ended. It never runs repository code.
 2. **The runner** (Go, `cfnode/`): fetches one commit, builds it into an image with buildkitd, and pushes the
    image to the registry. Untrusted repository code runs only in buildkitd's sandbox.
-3. **The agent** (Go, same binary): starts the image as a container and checks its health (slice 4b), and
-   routes a hostname to it (slice 4c).
+3. **The agent** (Go, same binary): starts the image as a container, checks its health, and has Nginx route the
+   app's hostname to it.
 
 Runners and agents call the control plane; it never calls them (ADR-0002, ADR-0005). GitLab Runner works the
 same way: it polls its server for jobs (`[SOURCE]` in ADR-0002). Pulling needs no inbound connection to the
@@ -38,16 +38,18 @@ build machines, so they can sit behind NAT or a firewall.
                  ├─ api.Client, runner.Log: the API calls
                  ├─ build.Checkout: fetch one commit ◀── Gitea, the local Git host
                  └─ build.Image ──▶ buildkitd ──▶ registry
-                                                     │
-           cfnode agent: runs the image ◀────────────┘        slice 4b; its URL: 4c
+                                                     │ pull by digest
+           cfnode agent ◀────────────────────────────┘        built: slice 4
+                 ├─ runs the image as cf-d<id>, and checks its health
+                 └─ routes <slug>.cloudforge.localhost:8080 ──▶ nginx ──▶ cf-d<id>
 ```
 
 ## 2. What happens when it runs
 
 ### Flow A: `make up`
 
-1. `make init` creates the missing secrets in `secrets/`: database passwords and the registry login.
-   `make cfnode` builds the runner's program on the host.
+1. `make init` creates the missing secrets in `secrets/`: database passwords and the registry logins. It also
+   writes the Docker socket's group id into `.env`, for the agent. `make cfnode` builds the node program.
 2. `docker compose up nginx` starts the api and what it needs, in `depends_on` order:
    1. **postgres**. On its very first start, `infrastructure/postgres/init.sql` creates two roles:
       `cloudforge_owner` owns the schema, and the api uses `cloudforge_app`. It also creates the databases
@@ -57,12 +59,14 @@ build machines, so they can sit behind NAT or a firewall.
    3. **api** runs uvicorn with `cloudforge.api:app`. `api.lifespan` opens the connection pool. The
       healthcheck calls `/healthz`.
    4. **nginx** starts once api is healthy, and forwards `cloudforge-console.localhost` to it.
-3. `make register` runs once, when `secrets/runner_credential` is missing. It asks the dashboard API for a
-   one-time token, and `cfnode register` trades the token for the runner's credential (flow C, calls 4 and 5).
+3. `make register` runs once per role, when `secrets/runner_credential` or `secrets/agent_credential` is missing.
+   It asks the dashboard API for a one-time token, and `cfnode register runner` or `agent` trades the token for
+   the credential (flow C, calls 4 and 5).
 4. `docker compose up` starts the rest:
    1. **buildkitd** and **registry**, on their own network, cf-build;
    2. **gitea**, the local Git host, at `http://127.0.0.1:3000`;
-   3. **runner**: `cfnode runner`, with its credential and the registry login as secret files.
+   3. **runner**: `cfnode runner`, with its credential and the registry login as secret files;
+   4. **agent**: `cfnode agent`, on the host network, with the Docker socket, as a member of its group.
 
 ### Flow B: one HTTP request
 
@@ -103,7 +107,7 @@ because there is no ORM (ADR-0014).
   `step_failed:build` or `timeout`.
 - A succeeded call 9 also deploys (D1, `deployments.deploy`): the environment's live deployment stops, and a new
   one waits, pending, on the node whose agent polled last. Nothing deploys before a node registers:
-  `POST /api/node-tokens`, then `POST /v1/nodes/register` (by `make register` from slice 4c).
+  `POST /api/node-tokens`, then `POST /v1/nodes/register` (`make register` does both).
 - Calls 10 and 11 come from the agent, every 2 s (flow F). Postman or curl can make them too.
 
 ### Flow D: inside the runner
@@ -134,8 +138,13 @@ because there is no ORM (ADR-0014).
    2 s, redirects not followed.
 4. 3 good answers in a row make it healthy. Not healthy within 120 s, or 3 bad answers in a row after it was,
    make it unhealthy. Not running, or failed to start: exited, with Docker's words.
-5. Unlisted `cf-env-*` networks go once empty, and the round reports what it saw (`api.Client.Observe`). Nothing
-   is kept on disk: after a restart, each container's label says which deployment it runs.
+5. When the routes changed, the agent writes one line per live app, `<hostname> cf-d<id>:<port>;`, into the
+   routes file that `infrastructure/nginx/apps.conf` includes. It has Nginx test its whole configuration
+   (`nginx -t`, through Docker's exec) and reloads it (SIGHUP). A failed test puts the old file back, and the
+   report carries Nginx's error. Nginx joins each `cf-env-<id>` network, so it finds the apps by container name.
+6. Unlisted `cf-env-*` networks go once Nginx has left them and they are empty, and the round reports what it saw
+   (`api.Client.Observe`). Nothing is kept on disk: after a restart, each container's label says which deployment
+   it runs.
 
 ### Flow E: `make test`
 
@@ -182,8 +191,8 @@ For each important file: what it owns, what it talks to, why it is built this wa
 | `internal/build/build.go` | `Checkout`, `Login`, `Image` | git, buildkitd (Unix socket), the registry through buildkitd | the runner talks to buildkitd only, never to Docker (ADR-0008) | a checkout, build or push fails |
 | `internal/build/build_test.go` | checkout tests; the BuildKit test | `build.go`; buildkitd and the registry | the BuildKit test needs the stack, so `make test` runs it | you change the build engine |
 | `internal/api/node.go` | the agent's messages: desired state, report; `Desired`, `Observe` | `agent` | mirrors `deployments.py`: change both, and `contracts/v1.yaml` | the contract changes |
-| `internal/agent/agent.go`, with `agent_test.go` | `Agent`: the round, the health rules, `Probe` | `api.Client`, `docker.Client`, both behind interfaces | the control plane decides, the agent acts and reports facts (ADR-0005) | an app doesn't start, or its health is wrong |
-| `internal/docker/docker.go`, with `docker_test.go` | the agent's Docker client: pull, run, list, remove; networks | dockerd, over `/var/run/docker.sock` | plain HTTP with the standard library, no SDK (M1 plan); `Run` is the one place that applies ADR-0012's flags | a container won't start, or runs with the wrong flags |
+| `internal/agent/agent.go`, with `agent_test.go` | `Agent`: the round, the health rules, `Probe`, the routes | `api.Client`, `docker.Client`, both behind interfaces | the control plane decides, the agent acts and reports facts (ADR-0005) | an app doesn't start, or its health is wrong |
+| `internal/docker/docker.go`, with `docker_test.go` | the agent's Docker client: pull, run, list, remove; networks; exec, signals | dockerd, over `/var/run/docker.sock` | plain HTTP with the standard library, no SDK (M1 plan); `Run` is the one place that applies ADR-0012's flags | a container won't start, or runs with the wrong flags |
 
 `go.mod` names the module `cloudforge/cfnode` and pins BuildKit v0.34.2. `Dockerfile` is the runner's image:
 Alpine, git, and the binary that `make cfnode` built. The task sheet `docs/you-build-it/m1-claim-loop.md` walks
@@ -192,8 +201,9 @@ through `loop.go` block by block.
 ### Wiring
 
 - `docker-compose.yml`: every service, network, volume and secret. `docs/operations/local-setup.md` explains each one.
-- `Makefile`: `init`, `up`, `down`, `register`, `cfnode`, `test`, `test-go`, `clean`.
-- `infrastructure/`: Nginx's site for the console, PostgreSQL's first-start script, and the buildkitd image (uid 61000).
+- `Makefile`: `init` (with `docker-gid`), `up`, `down`, `register`, `cfnode`, `test`, `test-go`, `clean`.
+- `infrastructure/`: Nginx's two sites, `console.conf` and `apps.conf` (every other host name: an app, or 404),
+  PostgreSQL's first-start script, and the buildkitd image (uid 61000).
 - `contracts/v1.yaml`: the node API contract (OpenAPI). `postman/`: the collection for trying the API by hand.
 
 ## 4. The data a build creates
@@ -237,6 +247,7 @@ registration_token ──spent by──▶ runner ◀───────┘ jo
 | Docker Engine API | the daemon's HTTP API on a Unix socket; the `docker` command is one of its clients | `internal/docker` |
 | Round | one pass of a control loop: read what should be, look at what is, fix the difference, report | `Agent.round` |
 | Health check | an HTTP request to the app; 3 good answers in a row make it healthy | `agent.history`, `agent.Probe` |
+| Reload | SIGHUP to Nginx: new workers take the new configuration, the old ones finish the requests they have | `Agent.reload` |
 | Desired state | what a node should run, written by the control plane; the agent makes Docker and Nginx match it | `deployments.desired_state` |
 | Generation | the version of a node's desired state, +1 at each change; a report names the one it answers | `node.desired_generation` |
 
@@ -255,7 +266,9 @@ registration_token ──spent by──▶ runner ◀───────┘ jo
 | a build fails | its log ends with a `[CloudForge: ...]` line: the step, and git's or BuildKit's own error |
 | a push gets 401 | `docker compose logs buildkitd`; `Login.Host` must match the registry in the image name |
 | a succeeded build has no deployment | `deployments.deploy`: no node registered, a development environment, or an untrusted build |
-| a deployment stays pending | the agent's log (`docker logs` of its container): "start failed" says why. Or its reports name an old generation |
+| a deployment stays pending | `docker compose logs agent`: "start failed" says why. Or its reports name an old generation |
+| an app's URL answers 404 | nothing live, or no route: `docker compose exec nginx cat /etc/nginx/routes/apps.conf`, then the agent's log ("routes not applied") |
+| an app's URL answers 502 | its container is gone, or doesn't listen on `$PORT`; or Nginx hasn't joined its network yet (the next round, 2 s) |
 | an app's container keeps restarting | its process exits: `docker logs cf-d<id>`. Docker restarts it; the agent only reports it |
 
 ## 7. Status
@@ -266,9 +279,8 @@ registration_token ──spent by──▶ runner ◀───────┘ jo
     in its container. A commit pushed to Gitea builds end to end;
   - deployments in the API (slice 4a): a succeeded build creates one, a node reads it, its agent's report makes
     it live;
-  - the agent (slice 4b): it runs each node's apps, hardened, and checks their health.
-- **Next:**
-  - slice 4c: Nginx routes for apps, and the agent in Compose;
-  - slice 5: `make demo`.
+  - the agent (slice 4): it runs each node's apps, hardened, checks their health, and routes their hostnames. A
+    push to Gitea answers at `http://<slug>.cloudforge.localhost:8080`.
+- **Next:** slice 5: `make demo`, then break it, review, explain-back.
 - **Shortcuts:** `docs/stubs.md` lists every one, with the milestone that replaces it.
 - **Later milestones:** `docs/milestone-plan.md`.

@@ -146,3 +146,30 @@ func TestListingByLabelAndRemovingWhatIsGone(t *testing.T) {
 		t.Errorf("CreateNetwork returned %v; want an error with the daemon's message", err)
 	}
 }
+
+func TestExecReturnsTheExitCodeAndTheOutputWithoutFrameHeaders(t *testing.T) {
+	var calls []string
+	docker := fakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		switch r.URL.Path {
+		case "/v1.44/containers/nginx/exec":
+			io.WriteString(w, `{"Id": "e1"}`)
+		case "/v1.44/exec/e1/start": // stderr: two pieces, each behind its header
+			for _, piece := range []string{"nginx: [emerg] unexpected \";\"", " in /etc/nginx/routes/apps.conf:2\n"} {
+				w.Write(append([]byte{2, 0, 0, 0, 0, 0, 0, byte(len(piece))}, piece...))
+			}
+		default:
+			io.WriteString(w, `{"ExitCode": 1}`)
+		}
+	})
+
+	code, output, err := docker.Exec(t.Context(), "nginx", []string{"nginx", "-t"})
+
+	want := "nginx: [emerg] unexpected \";\" in /etc/nginx/routes/apps.conf:2\n"
+	if err != nil || code != 1 || output != want {
+		t.Errorf("Exec = %d, %q, %v; want 1, %q", code, output, err, want)
+	}
+	if len(calls) != 3 || calls[2] != "GET /v1.44/exec/e1/json" {
+		t.Errorf("calls %q; want create, start, then the exit code", calls)
+	}
+}

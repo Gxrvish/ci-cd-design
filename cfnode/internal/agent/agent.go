@@ -1,5 +1,6 @@
-// Package agent runs one node's apps. Every 2 s it reads the node's desired state, makes Docker match it, checks
-// the apps' health and reports what it sees (ADR-0005): the control plane decides, the agent acts and reports facts.
+// Package agent runs one node's apps. Every 2 s it reads the node's desired state, makes Docker and Nginx match it,
+// checks the apps' health and reports what it sees (ADR-0005): the control plane decides, the agent acts and reports
+// facts.
 //
 // It keeps nothing on disk. After a restart, the label on each container tells it which deployment the container
 // runs, so it continues from what is there, like a Kubernetes controller.
@@ -11,8 +12,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"cloudforge/cfnode/internal/api"
@@ -44,6 +48,17 @@ type Docker interface {
 	Pull(ctx context.Context, image string, auth docker.Auth) error
 	Run(ctx context.Context, spec docker.Spec) error
 	Remove(ctx context.Context, id string) error
+	AttachedNetworks(ctx context.Context, container string) ([]string, error)
+	Connect(ctx context.Context, network, container string) error
+	Disconnect(ctx context.Context, network, container string) error
+	Exec(ctx context.Context, container string, cmd []string) (int, string, error)
+	Signal(ctx context.Context, container, signal string) error
+}
+
+// Nginx is the node's proxy. Its configuration includes File, the routes file that the agent writes (ADR-0010).
+type Nginx struct {
+	Container string // its container, such as cloudforge-nginx-1
+	File      string // the routes file, as the agent sees it, such as /routes/apps.conf
 }
 
 // Agent makes one node match its desired state. Fill in its exported fields, then call Run.
@@ -52,8 +67,10 @@ type Agent struct {
 	Docker Docker
 	Login  docker.Auth                                // the registry login for pulls
 	Probe  func(ctx context.Context, url string) bool // one health check: Probe, or a fake in tests
+	Nginx  Nginx
 
 	histories map[int64]*history // the health checks of each running deployment, by its id
+	routed    []int64            // the deployments that the running Nginx configuration routes to
 }
 
 // Run does a round every 2 s until ctx is cancelled. A refused credential (401) stops it with an error. Any other
@@ -75,7 +92,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 }
 
-// round reads the desired state, makes Docker match it, checks health, and reports, in the contract's order.
+// round reads the desired state, makes Docker and Nginx match it, checks health, and reports, in the contract's
+// order.
 func (a *Agent) round(ctx context.Context) error {
 	if a.histories == nil {
 		a.histories = map[int64]*history{}
@@ -88,9 +106,18 @@ func (a *Agent) round(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	joined, err := a.Docker.AttachedNetworks(ctx, a.Nginx.Container)
+	if err != nil {
+		return err
+	}
 	for _, n := range desired.Networks {
 		if !slices.Contains(networks, n.Name) {
 			if err := a.Docker.CreateNetwork(ctx, n.Name, n.Subnet); err != nil {
+				return err
+			}
+		}
+		if !slices.Contains(joined, n.Name) { // Nginx reaches each environment's apps on its network (ADR-0010)
+			if err := a.Docker.Connect(ctx, n.Name, a.Nginx.Container); err != nil {
 				return err
 			}
 		}
@@ -99,19 +126,87 @@ func (a *Agent) round(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	seen := api.ObservedState{Generation: desired.Generation, Deployments: []api.Observation{}, RoutedDeploymentIDs: []int64{}}
+	seen := api.ObservedState{Generation: desired.Generation, Deployments: []api.Observation{}}
 	for _, d := range desired.Deployments {
 		seen.Deployments = append(seen.Deployments, a.observe(ctx, d, containers[d.ID]))
 	}
+	seen.RoutedDeploymentIDs, seen.ProxyError = a.route(ctx, desired)
 	for _, name := range networks {
-		listed := slices.ContainsFunc(desired.Networks, func(n api.Network) bool { return n.Name == name })
-		if !listed { // the daemon refuses while a container is attached; the next round tries again
-			if err := a.Docker.RemoveNetwork(ctx, name); err != nil {
-				slog.Debug("network kept", "network", name, "error", err)
-			}
+		if !slices.ContainsFunc(desired.Networks, func(n api.Network) bool { return n.Name == name }) {
+			a.removeNetwork(ctx, name, slices.Contains(joined, name))
 		}
 	}
 	return a.API.Observe(ctx, seen)
+}
+
+// removeNetwork deletes a network that no environment lists, once Nginx has left it. The daemon refuses while an
+// app's container is still attached; the next round tries again.
+func (a *Agent) removeNetwork(ctx context.Context, name string, joined bool) {
+	var err error
+	if joined {
+		err = a.Docker.Disconnect(ctx, name, a.Nginx.Container)
+	}
+	if err == nil {
+		err = a.Docker.RemoveNetwork(ctx, name)
+	}
+	if err != nil {
+		slog.Debug("network kept", "network", name, "error", err)
+	}
+}
+
+// hostChars are the only characters a hostname may have in the routes file: none of them can end a map line or
+// start a directive. The control plane checks hostnames too (the domain table); this is the second check.
+var hostChars = regexp.MustCompile(`^[a-z0-9.-]+$`)
+
+// route gives Nginx the desired routes, when they changed. It returns the deployments that Nginx routes to after
+// this round, and the output of a failed `nginx -t`, after which the old routes stay in place (ADR-0010).
+func (a *Agent) route(ctx context.Context, desired api.DesiredState) ([]int64, *string) {
+	ports := map[int64]int{}
+	for _, d := range desired.Deployments {
+		ports[d.ID] = d.Port
+	}
+	routed := []int64{}
+	text := "# Written by the CloudForge agent: hostname, then container:port (infrastructure/nginx/apps.conf).\n"
+	for _, r := range desired.Routes {
+		if port, ok := ports[r.DeploymentID]; ok && hostChars.MatchString(r.Hostname) {
+			text += fmt.Sprintf("%s cf-d%d:%d;\n", r.Hostname, r.DeploymentID, port)
+			routed = append(routed, r.DeploymentID)
+		}
+	}
+	old, err := os.ReadFile(a.Nginx.File)
+	if err == nil && string(old) == text {
+		a.routed = routed
+		return routed, nil // in place already
+	}
+	if err := a.reload(ctx, text, old); err != nil {
+		slog.Warn("routes not applied", "error", err)
+		message := err.Error()
+		return append([]int64{}, a.routed...), &message
+	}
+	a.routed = routed
+	return routed, nil
+}
+
+// reload writes the routes file, has Nginx test its whole configuration, and reloads it. If the test fails, it
+// puts the old file back (none, when old is nil), so that a later reload or restart can't pick up the bad one.
+func (a *Agent) reload(ctx context.Context, text string, old []byte) error {
+	if err := os.WriteFile(a.Nginx.File, []byte(text), 0o644); err != nil {
+		return err
+	}
+	code, output, err := a.Docker.Exec(ctx, a.Nginx.Container, []string{"nginx", "-t"})
+	if err == nil && code != 0 {
+		err = errors.New(strings.TrimSpace(output))
+	}
+	if err != nil {
+		if old == nil {
+			os.Remove(a.Nginx.File)
+		} else {
+			os.WriteFile(a.Nginx.File, old, 0o644)
+		}
+		return err
+	}
+	// HUP: Nginx starts new workers with the new routes, and the old ones finish the requests they have.
+	return a.Docker.Signal(ctx, a.Nginx.Container, "HUP")
 }
 
 // keepListed removes the labeled containers that no deployment lists, and returns the others by deployment id.
