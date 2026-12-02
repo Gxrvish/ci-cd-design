@@ -145,6 +145,12 @@
   - `[RAN]` pushed to Gitea as `e2e/nextjs`, project `nextjs-demo`: build 40 took 42 s (`npm ci` 14.5 s, `next build` 9.9 s); the app answered 200 at `http://nextjs-demo.cloudforge.localhost:8080` at most 65 s after the request, as uid 1000:1000, read-only root, 40 MiB of its 512 MiB, 11 processes. Image: 233 MB;
   - not tried: Next.js image optimization and ISR, which write to `.next/cache`, a read-only path (ADR-0012);
   - Gitea's `e2e` password is still lost: a new access token, `demo-nextjs`, pushed the repository.
+- 2026-12-02: your GitHub repository `Gxrvish/machine-coding-react` (Next.js 15.3.8, no Dockerfile, no lock file), copied into Gitea as `e2e/machine-coding-react` (GitHub untouched), project `machine-coding`. `[RAN]` 4 builds, 4 failures, each one a case for M5's build detection:
+  - 41: no Dockerfile (M1's rule). The next builds used a Dockerfile added to the copy;
+  - 42: npm 10.9.9 (Node 22) crashes while resolving the tree ("reading 'edgesOut'"); npm 11 (Node 24) resolves it;
+  - 43: the unused `rehype-shiki` pulls `vscode-textmate` from a GitHub URL (needs git) and the native addon `oniguruma` 7.2.3 (needs Python and a compiler). Removed from the copy;
+  - 44: `next build`'s type check: the `@ts-expect-error` at `src/app/accordion/Accordion.tsx:2` has nothing left to suppress with today's package versions;
+  - with no lock file, every build resolves the `^` ranges again (42 and 44 `[INFERRED]`). Paused for your choice: a lock file on GitHub, or more patches to the copy.
 - 2026-11-25: M1 slice 4c, Nginx routes and the agent in Compose:
   - the agent writes only the map's lines (`<hostname> cf-d<id>:<port>;`) into a volume; the rest of the configuration is `infrastructure/nginx/apps.conf`, in the repository. A hostname with characters other than `a-z0-9.-` is left out, so it can't end a map line;
   - `nginx -t` runs inside Nginx through Docker's exec API, and a reload is a SIGHUP; a failed test puts the old file back. Nginx joins each `cf-env-<id>` network, and leaves it before the network goes;
