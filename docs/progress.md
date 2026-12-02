@@ -10,6 +10,7 @@
   - 2026-11-08, between 3c-1 and 3c-2: seed data moved out of the migrations (you asked);
   - 3c-2 (2026-11-14): the executor, the `cfnode` program and its container, `make register` and Gitea. A commit pushed to Gitea now builds end to end;
   - slice 4, the agent and app routes, in three parts: 4a (2026-11-21) deployments in the API: a succeeded build creates one, a node reads it, its agent's report makes it live; 4b, the agent, in two commits (2026-11-21): 4b-1 its Docker client, 4b-2 the agent loop; 4c (2026-11-25), Nginx routes and the agent in Compose. Slice 4 is done: a push to Gitea answers at `http://<slug>.cloudforge.localhost:8080`;
+  - 2026-12-02, after slice 4: a Next.js app in `demo/nextjs/` (you asked). It builds and runs on the M1 platform unchanged;
   - slice 5: next.
 - M0: done 2026-11-06 (gates, lab, `docs/learning-log.md`). Its explain-back was skipped; the questions stay in the lab sheet.
 - Gate A (research): approved 2026-11-05. Report: `docs/research/gate-a.md`.
@@ -139,6 +140,11 @@
   - D1 and agent reports lock the node's row first, so they never interleave. The desired state is read in one snapshot (REPEATABLE READ), so its generation matches its contents;
   - each project gets its hostname `<slug>.cloudforge.localhost` (a `domain` row) when it is created;
   - `[RAN]` a real build deployed on a hand-registered node `demo-4a`; a hand report made it live, with its route; 14 planted bugs, each caught by a test.
+- 2026-12-02: a Next.js demo app, `demo/nextjs/` (you asked: who runs `npm run dev`? Nobody: the Dockerfile's `CMD` runs):
+  - Next.js 16.4.6 with `output: 'standalone'`, a page rendered on each request, `USER 1000`, `HOSTNAME=0.0.0.0`; no platform change;
+  - `[RAN]` pushed to Gitea as `e2e/nextjs`, project `nextjs-demo`: build 40 took 42 s (`npm ci` 14.5 s, `next build` 9.9 s); the app answered 200 at `http://nextjs-demo.cloudforge.localhost:8080` at most 65 s after the request, as uid 1000:1000, read-only root, 40 MiB of its 512 MiB, 11 processes. Image: 233 MB;
+  - not tried: Next.js image optimization and ISR, which write to `.next/cache`, a read-only path (ADR-0012);
+  - Gitea's `e2e` password is still lost: a new access token, `demo-nextjs`, pushed the repository.
 - 2026-11-25: M1 slice 4c, Nginx routes and the agent in Compose:
   - the agent writes only the map's lines (`<hostname> cf-d<id>:<port>;`) into a volume; the rest of the configuration is `infrastructure/nginx/apps.conf`, in the repository. A hostname with characters other than `a-z0-9.-` is left out, so it can't end a map line;
   - `nginx -t` runs inside Nginx through Docker's exec API, and a reload is a SIGHUP; a failed test puts the old file back. Nginx joins each `cf-env-<id>` network, and leaves it before the network goes;
@@ -185,4 +191,4 @@
 
 ## Next step
 
-1. Slice 5, when you say `go`: `make demo` (the fixture app in Gitea, from nothing to a working URL), then break it (kill the runner mid-build), review, the 5 explain-back questions, the real-world note and the learning log. I explain the plan first.
+1. Slice 5, when you say `go`: `make demo` (an app in Gitea, from nothing to a working URL; which app is for the plan: a small fixture, or `demo/nextjs/`, which needs the internet and about 1 min), then break it (kill the runner mid-build), review, the 5 explain-back questions, the real-world note and the learning log. I explain the plan first.

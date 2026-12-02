@@ -1,6 +1,6 @@
 # Codebase map
 
-The code that exists today: what it does, how it runs, and where to look. Updated 2026-11-25, after M1 slice 4c.
+The code that exists today: what it does, how it runs, and where to look. Updated 2026-12-02, after the Next.js demo app.
 
 - This page covers only the code that exists. The full design is in `docs/architecture/overview.md`.
 - Update this page in the same delivery whenever a component, a flow or a file's role changes (CLAUDE.md).
@@ -205,6 +205,7 @@ through `loop.go` block by block.
 - `infrastructure/`: Nginx's two sites, `console.conf` and `apps.conf` (every other host name: an app, or 404),
   PostgreSQL's first-start script, and the buildkitd image (uid 61000).
 - `contracts/v1.yaml`: the node API contract (OpenAPI). `postman/`: the collection for trying the API by hand.
+- `demo/nextjs/`: a Next.js app that M1 builds and runs unchanged. Its README lists the calls that deploy it.
 
 ## 4. The data a build creates
 

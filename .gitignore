@@ -1,3 +1,5 @@
 /secrets/
 /.env
 /cfnode/bin/
+/demo/*/node_modules/
+/demo/*/.next/

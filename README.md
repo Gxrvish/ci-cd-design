@@ -18,3 +18,4 @@ Needs Linux, Docker with Compose, GNU make, Go 1.26, `curl` and `htpasswd`. Deta
 - `make test`: Go, Python, and the BuildKit test.
 - `make down`: stop the stack. Its data stays in Docker volumes.
 - `postman/cloudforge.postman_collection.json`: try the API by hand. Every request works on its own.
+- `demo/nextjs/`: a Next.js app to deploy; its README has the steps.
