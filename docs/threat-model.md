@@ -27,7 +27,7 @@ Status: accepted 2026-11-06 (Gate B part 3). Amended 2026-11-06 by Gate C part 2
 | A2 | fork PR author | can open PRs, has no access to the project |
 | A3 | another tenant | member of another organization on the same CloudForge |
 | A4 | low-role member | viewer or developer of the organization |
-| A5 | network attacker | on the path of webhooks, or between runner/agent and API once they leave the host (M9) |
+| A5 | network attacker | on the path of webhooks, or between runner/deployer and API once they leave the host (M9) |
 | A6 | compromised runner or node | after a container escape |
 
 ## 3. Trust boundaries
@@ -53,7 +53,7 @@ flowchart LR
         BK["rootless buildkitd and RUN steps"]
     end
     subgraph NODE["Node (root-equivalent)"]
-        AG["agent"]
+        AG["deployer"]
         D["dockerd"]
     end
     subgraph AZ["App sandbox (hostile, one network per environment)"]
@@ -66,7 +66,7 @@ flowchart LR
     U -->|"TB2 session, RBAC"| N
     N --> API
     R -->|"TB3 runner credential, job token"| API
-    AG -->|"TB4 agent credential"| API
+    AG -->|"TB4 deployer credential"| API
     R -->|"TB5 Unix socket"| BK
     BK -->|"push, auth"| REG
     AG --> D
@@ -83,7 +83,7 @@ flowchart LR
 | TB1 | Internet → webhook intake | GitHub, Gitea, the dev tunnel |
 | TB2 | Browser → API | users |
 | TB3 | Runner → API | runner credential, job token |
-| TB4 | Agent → API | agent credential |
+| TB4 | Deployer → API | deployer credential |
 | TB5 | Hostile build → runner, buildkitd, network | RUN steps |
 | TB6 | Hostile app → node, other environments, network | app containers |
 | TB7 | Control plane → Git provider | installation tokens |
@@ -107,9 +107,9 @@ Verified by: the milestone whose tests prove the mitigation.
 | 10 | TB3 | S | rogue runner registers | one-time registration tokens with expiry; credentials stored as hashes (ADR-0003, ADR-0007) | M2 | a leaked unused token works until it expires |
 | 11 | TB3 | T | zombie or stale attempt overwrites a result | fencing: attempt plus job token, 409 (ADR-0003) | M2 chaos 2, 7 | side effects outside the API (ADR-0003) |
 | 12 | TB3 | I | runner reads other projects' secrets | claim returns only the claimed job's build variables; one organization per runner; untrusted pool gets none (ADR-0007, ADR-0009) | M4 | inside one organization, a compromised runner collects that organization's build secrets over time |
-| 13 | TB3, TB4 | I | credentials or secrets sniffed once runner or agent leave the host | TLS required off-host (ADR-0007) | M9 | none known |
+| 13 | TB3, TB4 | I | credentials or secrets sniffed once runner or deployer leave the host | TLS required off-host (ADR-0007) | M9 | none known |
 | 14 | TB3 | D | runner floods logs | 64 KiB per chunk, 10 MiB per attempt (ADR-0006) | M4 | none known |
-| 15 | TB4 | I | stolen agent credential reads runtime secrets | desired state only for that node; credential revocable (R4) | M6 | a node holds its own deployments' secrets by design |
+| 15 | TB4 | I | stolen deployer credential reads runtime secrets | desired state only for that node; credential revocable (R4) | M6 | a node holds its own deployments' secrets by design |
 | 16 | TB5 | E | escape from a RUN step | rootless BuildKit as uid 61000, which no person has; default seccomp per RUN; no socket; no `--privileged` (ADR-0009, ADR-0012) | M1 lab (done), M8 | kernel bugs (one kernel) |
 | 17 | TB5 | I | build sends its own secrets out | only that build's own secrets exist there; masking is best effort | none | accepted: hostile code can leak secrets given to it (ADR-0007) |
 | 18 | TB5 | I, T | build reaches control plane, database, metadata IP or other containers | iptables egress rules (ADR-0012) | M8 hostile fixtures | none known |
@@ -136,7 +136,7 @@ Verified by: the milestone whose tests prove the mitigation.
    - a compromised runner collects build secrets over time;
    - a hand-written Dockerfile can poison another project's cache mount.
 4. **Registry credentials are shared until M8.**
-5. **The `docker` group and the agent are root-equivalent on each node.**
+5. **The `docker` group and the deployer are root-equivalent on each node.**
 
 ## 6. Security tests by milestone
 

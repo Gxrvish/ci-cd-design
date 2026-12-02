@@ -224,7 +224,7 @@ async def create_runner_token(org: str, body: NewRunnerToken, conn: Connection) 
 
 @router.post("/node-tokens", status_code=201)
 async def create_node_token(conn: Connection) -> RegistrationToken:
-    """A one-time token, valid for 1 hour, that registers one node's agent (POST /v1/nodes/register).
+    """A one-time token, valid for 1 hour, that registers one node's deployer (POST /v1/nodes/register).
 
     Nodes serve every organization, so only a platform admin may create one, from M4 on (ADR-0015).
     """

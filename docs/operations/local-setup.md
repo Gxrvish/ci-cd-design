@@ -7,7 +7,7 @@ Status: accepted 2026-11-06 (Gate C part 3).
 
 ## Repository layout
 
-Spec 18, with one change `[OUR DECISION]`: `cfnode/` instead of `runner/`, because one Go binary plays both roles, runner and agent (overview.md).
+Spec 18, with one change `[OUR DECISION]`: `cfnode/` instead of `runner/`, because one Go binary plays both roles, runner and deployer (overview.md).
 
 ```text
 .
@@ -18,7 +18,7 @@ Spec 18, with one change `[OUR DECISION]`: `cfnode/` instead of `runner/`, becau
 │   ├── tests/            unit tests, and integration tests against real PostgreSQL
 │   ├── pyproject.toml    pinned dependencies
 │   └── Dockerfile
-├── cfnode/               Go: `cfnode runner` and `cfnode agent`
+├── cfnode/               Go: `cfnode runner` and `cfnode deployer`
 │   ├── cmd/cfnode/
 │   ├── internal/         packages, added as each milestone needs them
 │   └── Dockerfile
@@ -71,11 +71,11 @@ Spec 18, with one change `[OUR DECISION]`: `cfnode/` instead of `runner/`, becau
 | migrate | control-plane image, once, before api and worker: migrations, then seeds | cf-control | owner password | M1 |
 | api | control-plane image | cf-control, cf-edge | app password, KEK, GitHub App files (M3) | M1 |
 | worker | control-plane image | cf-control, cf-edge | same as api | M2 (M1 gives it no work) |
-| nginx | `nginx:1.31.8-alpine` | cf-edge, plus every `cf-env-*` (the agent connects it) | none | M1 |
+| nginx | `nginx:1.31.8-alpine` | cf-edge, plus every `cf-env-*` (the deployer connects it) | none | M1 |
 | registry | `registry:2.8.3` | cf-build; published `127.0.0.1:5000` | htpasswd file | M1 |
 | buildkitd | `infrastructure/buildkit/`: `moby/buildkit:v0.34.2-rootless` with uid 61000; ADR-0009 flags | cf-build | none | M1 |
 | runner | `cfnode/Dockerfile`: Alpine with git and the `cfnode` binary, built on the host; uid 61000 | cf-edge; buildkitd's socket on a shared volume | runner credential, registry login | M1 |
-| agent | cfnode image, uid 61000 in the Docker socket's group (`CF_DOCKER_GID` in `.env`), host network | host | agent credential, registry login | M1 |
+| deployer | cfnode image, uid 61000 in the Docker socket's group (`CF_DOCKER_GID` in `.env`), host network | host | deployer credential, registry login | M1 |
 | gitea | `gitea/gitea:28.3.0-rootless` with SQLite; sign-up is off, so accounts come from `gitea admin user create`; published `127.0.0.1:3000` | cf-edge | none | M1 (webhooks from M3) |
 | smee | smee-client | cf-edge | channel URL | M3 |
 | object storage | chosen in M4 | cf-control | its keys | M4 |
@@ -96,9 +96,9 @@ Pinned on 2026-11-14: `gitea/gitea:28.3.0-rootless`, and `alpine:3.23.8` for the
 | cf-control | postgres, migrate, api, worker | only the control plane can reach the database. `internal`: nothing on it reaches the internet |
 | cf-edge | nginx, api, worker, runner, gitea, smee | HTTP between components, without the database |
 | cf-build | buildkitd, registry | RUN steps share buildkitd's network: they reach the internet and the registry (which needs a login), nothing else (ADR-0012) |
-| cf-env-`<id>` | nginx, one environment's apps | created by the agent (ADR-0010) |
+| cf-env-`<id>` | nginx, one environment's apps | created by the deployer (ADR-0010) |
 
-- **The agent uses the host network.** It already holds the Docker socket, so it is root-equivalent (threat model, residual risk 5).
+- **The deployer uses the host network.** It already holds the Docker socket, so it is root-equivalent (threat model, residual risk 5).
   - From the host it can reach every app container for health checks without joining their networks.
   - It calls the API through Nginx, at `cloudforge-console.localhost:8080`. On the host network the host's resolver answers that name: systemd-resolved here `[RAN]` (`docs/stubs.md`).
   - It writes Nginx's routes into the volume `nginx-routes`, which Nginx includes through `infrastructure/nginx/apps.conf`.
@@ -119,8 +119,8 @@ All files live in `secrets/`, which is git-ignored.
 | `pg_superuser_password` | PostgreSQL's own superuser, needed only on its first start | `make init` |
 | `kek/k1` | envelope encryption (ADR-0007) | `make init` |
 | `pg_owner_password`, `pg_app_password` | the migration role and `cloudforge_app` | `make init`; the postgres init script creates both roles |
-| `registry_htpasswd`, `registry_runner`, `registry_agent` | registry accounts, a stub until M8 (ADR-0009) | `make init` |
-| `runner_credential`, `agent_credential` | node API credentials | `make register` |
+| `registry_htpasswd`, `registry_runner`, `registry_deployer` | registry accounts, a stub until M8 (ADR-0009) | `make init` |
+| `runner_credential`, `deployer_credential` | node API credentials | `make register` |
 | `github_app.pem`, `github_webhook_secret` | GitHub App (ADR-0011) | you, in M3 |
 
 ## Make targets
@@ -129,12 +129,12 @@ All files live in `secrets/`, which is git-ignored.
 |---|---|---|
 | `init` | idempotent: creates the missing secrets, and adds the Docker socket's group id to `.env` once (`docker-gid`). From M5 also the buildkitd state filesystem (sudo, ADR-0009: a 20 GiB file at `/var/lib/cloudforge/buildkit.img`; until then a volume, `docs/stubs.md`) | M1 |
 | `up`, `down` | build `cfnode`, start the api, run `register`, then start the rest (from M5: first mount the build filesystem if it isn't mounted, no fstab edit); stop, keeping volumes | M1 |
-| `register` | once per credential file: ask the dashboard API for a one-time token, and let `cfnode register runner` or `agent` trade it for that credential. `up` runs it | M1 |
+| `register` | once per credential file: ask the dashboard API for a one-time token, and let `cfnode register runner` or `deployer` trade it for that credential. `up` runs it | M1 |
 | `cfnode` | build `cfnode/bin/cfnode` on the host, without cgo, so that it runs on Alpine | M1 |
 | `demo` | from nothing to a working URL: `init`, `up`, `register`, push the fixture to Gitea, create the project, build, print the URL | M1 |
 | `test`, `contracts` | unit and integration tests: Python in a container, Go on the host, then cfnode's BuildKit test in the `test-build` container beside buildkitd, with no network (threat 32); validate `contracts/v1.yaml` | M1 |
 | `chaos`, `e2e` | the 10 failure scenarios; the whole workflow | M2, M4 |
-| `clean` | after asking: `down`, remove the volumes, and delete the runner's and the agent's credentials, which belonged to that database | M1 |
+| `clean` | after asking: `down`, remove the volumes, and delete the runner's and the deployer's credentials, which belonged to that database | M1 |
 
 Linters: `ruff` for Python, `go vet` and `gofmt` for Go, both run by `make test`.
 

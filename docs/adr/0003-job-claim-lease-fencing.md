@@ -56,7 +56,7 @@ Claim option 1, fencing option A.
 
 ## What this cannot prevent
 
-- Side effects a zombie already caused outside the control plane: registry pushes, network calls made by tests, CPU burned. Mitigations: tag images per attempt (`build-<id>-a<attempt>`); record a digest only from an accepted complete; only the Worker posts commit statuses and only the agent deploys, both from accepted results.
+- Side effects a zombie already caused outside the control plane: registry pushes, network calls made by tests, CPU burned. Mitigations: tag images per attempt (`build-<id>-a<attempt>`); record a digest only from an accepted complete; only the Worker posts commit statuses and only the deployer deploys, both from accepted results.
 - A frozen runner (GC pause, `SIGSTOP`, suspended laptop) that wakes after its lease expired can run for a few seconds before its next request gets `409`. Self-fencing shortens that window but can't close it, because a frozen process can't check its clock.
 
 ## Consequences

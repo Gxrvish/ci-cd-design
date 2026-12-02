@@ -21,13 +21,13 @@ var ErrRejected = errors.New("rejected")
 // maxAnswer caps how much of an answer is read. A claim, the biggest answer, is a few KiB.
 const maxAnswer = 1 << 20
 
-// Client calls the node API for one runner or one node's agent: each method is one call of contracts/v1.yaml.
+// Client calls the node API for one runner or one node's deployer: each method is one call of contracts/v1.yaml.
 //
 // A refusal comes back as an error that wraps ErrUnauthorized, ErrFenced or ErrRejected; check it with errors.Is.
 // Any other error, such as a network failure or a 5xx, is temporary: the caller may try again.
 type Client struct {
 	URL        string       // the API's base URL, such as http://api:8000
-	Credential string       // the runner's credential, for claims; or the node's, for the agent's calls
+	Credential string       // the runner's credential, for claims; or the node's, for the deployer's calls
 	HTTP       *http.Client // sends the requests; its Timeout bounds each call
 }
 

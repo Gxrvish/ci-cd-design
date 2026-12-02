@@ -4,7 +4,7 @@ Status: accepted 2026-11-05 (Gate B part 1).
 
 ## Context
 
-Runners and agents must get work without the control plane connecting to them (spec 5.2.1). Target: an idle runner claims a new job in under 2 s (spec 17).
+Runners and deployers must get work without the control plane connecting to them (spec 5.2.1). Target: an idle runner claims a new job in under 2 s (spec 17).
 
 ## Evidence
 
@@ -34,6 +34,6 @@ Option 1 now. Option 2 is the documented upgrade path.
 
 ## Consequences
 
-- The agent uses the same pattern: it fetches desired state every 2 s.
-- Runner and agent use separate credentials (see ADR-0005).
+- The deployer uses the same pattern: it fetches desired state every 2 s.
+- Runner and deployer use separate credentials (see ADR-0005).
 - Revisit when runners exceed about 50, or when claim queries show up in database metrics.

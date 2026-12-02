@@ -107,7 +107,7 @@ func TestPullSendsTheLoginAndFailsOnAnErrorInTheStream(t *testing.T) {
 		json.Unmarshal(decoded, &login)
 		io.WriteString(w, "{\"status\": \"Pulling from org/app\"}\n{\"error\": \"manifest unknown\"}\n") // after a 200
 	})
-	auth := Auth{Username: "agent", Password: "secret", Server: "127.0.0.1:5000"}
+	auth := Auth{Username: "deployer", Password: "secret", Server: "127.0.0.1:5000"}
 
 	err := docker.Pull(t.Context(), "127.0.0.1:5000/org/app@sha256:ab", auth)
 

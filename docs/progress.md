@@ -9,7 +9,7 @@
   - 3c-1 (2026-11-08): the runner's API client and its log upload;
   - 2026-11-08, between 3c-1 and 3c-2: seed data moved out of the migrations (you asked);
   - 3c-2 (2026-11-14): the executor, the `cfnode` program and its container, `make register` and Gitea. A commit pushed to Gitea now builds end to end;
-  - slice 4, the agent and app routes, in three parts: 4a (2026-11-21) deployments in the API: a succeeded build creates one, a node reads it, its agent's report makes it live; 4b, the agent, in two commits (2026-11-21): 4b-1 its Docker client, 4b-2 the agent loop; 4c (2026-11-25), Nginx routes and the agent in Compose. Slice 4 is done: a push to Gitea answers at `http://<slug>.cloudforge.localhost:8080`;
+  - slice 4, the deployer and app routes, in three parts: 4a (2026-11-21) deployments in the API: a succeeded build creates one, a node reads it, its deployer's report makes it live; 4b, the deployer, in two commits (2026-11-21): 4b-1 its Docker client, 4b-2 the deployer loop; 4c (2026-11-25), Nginx routes and the deployer in Compose. Slice 4 is done: a push to Gitea answers at `http://<slug>.cloudforge.localhost:8080`;
   - 2026-12-02, after slice 4: a Next.js app in `demo/nextjs/` (you asked). It builds and runs on the M1 platform unchanged;
   - slice 5: next.
 - M0: done 2026-11-06 (gates, lab, `docs/learning-log.md`). Its explain-back was skipped; the questions stay in the lab sheet.
@@ -22,7 +22,7 @@
   - **Part 1, schema:** approved 2026-11-06. Now `control-plane/migrations/0001_initial.sql`, checked by `docs/architecture/schema-check.sql`. Its refinements are applied to `data-model.md`.
   - **Part 2, API contracts**, delivered in pieces:
     - **2a, runner API:** approved 2026-11-06. `contracts/v1.yaml`.
-    - **2b, agent API:** approved 2026-11-06. Same file.
+    - **2b, deployer API:** approved 2026-11-06. Same file.
     - **2c, dashboard API and auth:** approved 2026-11-06. `docs/adr/0015-dashboard-auth.md`, `docs/api/dashboard.md`.
   - **Part 3, repo skeleton and local setup:** approved 2026-11-06. `docs/operations/local-setup.md`.
 - ADR-0014 accepted 2026-11-06: no ORM. The control plane uses psycopg 3 and plain SQL migrations.
@@ -61,13 +61,13 @@
   - a migration role that owns the tables, and the app role `cloudforge_app`.
 - 2026-11-06: Gate C parts 2a and 2b approved: the node API contract (`contracts/v1.yaml`).
   - Job calls go to `/v1/jobs/{id}/attempts/{n}/...` with the attempt's token. The claim carries lease timings, limits and the image name.
-  - The agent uses `/v1/nodes/me/...`. It reconciles on every poll and probes health every 2 s: healthy after 3 good answers, failed if not healthy within 120 s.
+  - The deployer uses `/v1/nodes/me/...`. It reconciles on every poll and probes health every 2 s: healthy after 3 good answers, failed if not healthy within 120 s.
   - Observed reports carry `routed_deployment_ids` and `proxy_error`. Errors use FastAPI's default `{"detail"}` body.
 - 2026-11-06: Gate C part 3 approved, which completes Gate C:
   - spec 18's layout, with `cfnode/` for the one Go binary;
   - everything in Compose except the host's Docker daemon;
   - networks cf-control, cf-edge, cf-build and cf-env-`<id>`;
-  - the agent on the host network; one registry with a push name and a pull name; Gitea from M1.
+  - the deployer on the host network; one registry with a push name and a pull name; Gitea from M1.
 - 2026-11-06: Gate C part 2c approved (ADR-0015, `docs/api/dashboard.md`):
   - the dashboard is on its own site, `cloudforge-console.localhost`;
   - server-side sessions in a `SameSite=Strict` host-only cookie; writes need `Sec-Fetch-Site: same-origin` or a matching `Origin`;
@@ -80,7 +80,7 @@
   - the reason is cost, not capability: SQLAlchemy can do almost everything we need.
 
 - 2026-11-06: M1 plan approved ("go" = your example `1a 2yes 3yes`):
-  - the agent drives Docker with stdlib HTTP over the socket; no SDK, no CLI;
+  - the deployer drives Docker with stdlib HTTP over the socket; no SDK, no CLI;
   - the worker container starts in M2;
   - `git init` done. I commit each verified delivery; you review with `git show` ("commit always", 2026-11-06).
 - 2026-11-06: M1 lab checks `[RAN]` (`docs/operations/local-setup.md`). buildkitd runs as uid 61000 from a derived image (ADR-0009 amended); new threat 32.
@@ -109,7 +109,7 @@
   - Go tests run on the host's Go 1.26 (`make test-go`), not in an image.
 - 2026-11-06: no `Co-Authored-By` lines for Claude in commits (your rule). The first 8 commits still have one.
 - 2026-11-06: the claim is one transaction, from the credential check to the commit, with the runner's row locked (`FOR NO KEY UPDATE`).
-- 2026-11-06: claim loop, YOU BUILD IT: you chose SHOW ME plus a walkthrough (you are new to Go). It is in `loop.go`, and the walkthrough is in its task sheet. Your first Go to write is M6's agent loop, taught step by step.
+- 2026-11-06: claim loop, YOU BUILD IT: you chose SHOW ME plus a walkthrough (you are new to Go). It is in `loop.go`, and the walkthrough is in its task sheet. Your first Go to write is M6's deployer loop, taught step by step.
 - 2026-11-07: M1 slice 3b (build engine, `cfnode/internal/build`):
   - the BuildKit Go client v0.34.2, the same version as buildkitd. It needs Go 1.26.8, which `go` fetched by itself;
   - the build session holds only our registry's account and no token authority, so buildkitd fetches registry tokens itself (threat 32, `[RAN]` both ways);
@@ -136,8 +136,8 @@
   - every app listens on `PORT=8080` and answers health checks at `/` in M1; a project setting later;
   - `POST /api/node-tokens` brought forward from M4, like runner tokens;
   - stop old, start new, as approved: D1 stops the live deployment at once (D4 and D5 with no grace period). The trigger still checks every transition;
-  - D1 runs inside `complete_job`'s transaction. An environment goes to the node whose agent polled last; its /27 comes from `CF_APP_NETWORKS` (10.42.0.0/16, clear of this host's networks `[RAN]`), numbered by its id;
-  - D1 and agent reports lock the node's row first, so they never interleave. The desired state is read in one snapshot (REPEATABLE READ), so its generation matches its contents;
+  - D1 runs inside `complete_job`'s transaction. An environment goes to the node whose deployer polled last; its /27 comes from `CF_APP_NETWORKS` (10.42.0.0/16, clear of this host's networks `[RAN]`), numbered by its id;
+  - D1 and deployer reports lock the node's row first, so they never interleave. The desired state is read in one snapshot (REPEATABLE READ), so its generation matches its contents;
   - each project gets its hostname `<slug>.cloudforge.localhost` (a `domain` row) when it is created;
   - `[RAN]` a real build deployed on a hand-registered node `demo-4a`; a hand report made it live, with its route; 14 planted bugs, each caught by a test.
 - 2026-12-02: a Next.js demo app, `demo/nextjs/` (you asked: who runs `npm run dev`? Nobody: the Dockerfile's `CMD` runs):
@@ -153,21 +153,26 @@
   - with no lock file, every build resolves the `^` ranges again (42 and 44 `[INFERRED]`);
   - you chose a lock file: your GitHub commit `8457bdf` adds `package-lock.json` (your `.gitignore` had excluded it), drops `rehype-shiki` and the stale `@ts-expect-error` lines. Merged into the copy, with the Dockerfile switched to `npm ci`;
   - `[RAN]` build 45 succeeded in 251 s (`npm ci` 20 s; `next build`, `npm prune` and the cache removal 194 s, most of it the prune); the app answered 200 at `http://machine-coding.cloudforge.localhost:8080` 272 s after the request. Its pages answer 200 and an unknown one 404; it runs as 1000:1000 with a read-only root, 92 MiB of 512 MiB. Image: 783 MB, because it keeps the whole `node_modules` (no standalone output).
-- 2026-11-25: M1 slice 4c, Nginx routes and the agent in Compose:
-  - the agent writes only the map's lines (`<hostname> cf-d<id>:<port>;`) into a volume; the rest of the configuration is `infrastructure/nginx/apps.conf`, in the repository. A hostname with characters other than `a-z0-9.-` is left out, so it can't end a map line;
+- 2026-12-02: the agent is now the deployer (you: "We are learning here so keep the names as understandable and easy as possible!"; "agent" now means AI agents). The rule is in CLAUDE.md, under Names:
+  - renamed everywhere: `cfnode deployer`, `cfnode/internal/deployer`, the Compose service `deployer`, the secret files `deployer_credential` and `registry_deployer`, the registry account `deployer`, the contract's tag, the Postman folder, the docs, this file included;
+  - kept: `docs/spec.md`, which says "deploy agent" (your contract, verbatim), and `0001_initial.sql` (applied, checksummed). Migration `0002_deployer_actor.sql` renames the actor kind instead;
+  - `[RAN]` `make test` (Go, 32 Python tests, BuildKit), the schema check with both migrations, the contract check, Postman (22 requests, 0 failed). After `make up`, the deployer kept the three running apps (no restart) and all three URLs answered 200;
+  - "node" has the same problem (Node.js): renaming it is bigger (a table, API paths, the binary's name). Open question below.
+- 2026-11-25: M1 slice 4c, Nginx routes and the deployer in Compose:
+  - the deployer writes only the map's lines (`<hostname> cf-d<id>:<port>;`) into a volume; the rest of the configuration is `infrastructure/nginx/apps.conf`, in the repository. A hostname with characters other than `a-z0-9.-` is left out, so it can't end a map line;
   - `nginx -t` runs inside Nginx through Docker's exec API, and a reload is a SIGHUP; a failed test puts the old file back. Nginx joins each `cf-env-<id>` network, and leaves it before the network goes;
-  - you chose the `docker` group over uid 0 (same power over the machine, as discussed): the agent stays uid 61000. `make init` writes the socket's group id into `.env` once, as `CF_DOCKER_GID`, because Compose reads `.env` for every command;
-  - `make register` registers the agent too (`cfnode register runner|agent`, one pattern rule);
-  - `[RAN]` with the stack: the agent ran as `uid=61000 gid=61000 groups=139,61000`; a build of `hello-web-2` answered 200 at its URL 13.4 s after the request; an unknown host got 404; a redeploy left the app down for about 9 s (the stop old, start new shortcut); 10 planted bugs, each caught by a test;
+  - you chose the `docker` group over uid 0 (same power over the machine, as discussed): the deployer stays uid 61000. `make init` writes the socket's group id into `.env` once, as `CF_DOCKER_GID`, because Compose reads `.env` for every command;
+  - `make register` registers the deployer too (`cfnode register runner|deployer`, one pattern rule);
+  - `[RAN]` with the stack: the deployer ran as `uid=61000 gid=61000 groups=139,61000`; a build of `hello-web-2` answered 200 at its URL 13.4 s after the request; an unknown host got 404; a redeploy left the app down for about 9 s (the stop old, start new shortcut); 10 planted bugs, each caught by a test;
   - the scratch folder was wiped between sessions: the credential of the hand-made node `demo-4a` and the Gitea test password are gone. Their data stays in the dev database until `make clean`.
-- 2026-11-21: M1 slice 4b-2, the agent loop (`cfnode agent`, `cfnode/internal/agent`):
+- 2026-11-21: M1 slice 4b-2, the deployer loop (`cfnode deployer`, `cfnode/internal/deployer`):
   - a round every 2 s, in the contract's order: desired state, networks, containers, health checks, report. Nothing on disk: the containers' labels say what runs;
-  - health: 3 good answers in a row, healthy; not healthy within 120 s, or 3 bad answers after it was, unhealthy. Probes follow no redirect: a hostile app could otherwise point the agent, root on the host's network, anywhere;
-  - a new registry account `agent`, for pulls (`secrets/registry_agent`, `make init`). The registry reads its password file at start: `make down`, then `make up`;
-  - `[RAN]` the agent in a container by hand (host network, the Docker socket, node `demo-4a`): a push to Gitea, then a build, went live 6 s after the build (3 health checks); a deployment with a made-up digest failed with the registry's "manifest unknown"; `docker stop` took 0.1 s, exit code 0, and the apps kept running; a container removed by hand came back;
+  - health: 3 good answers in a row, healthy; not healthy within 120 s, or 3 bad answers after it was, unhealthy. Probes follow no redirect: a hostile app could otherwise point the deployer, root on the host's network, anywhere;
+  - a new registry account `deployer`, for pulls (`secrets/registry_deployer`, `make init`). The registry reads its password file at start: `make down`, then `make up`;
+  - `[RAN]` the deployer in a container by hand (host network, the Docker socket, node `demo-4a`): a push to Gitea, then a build, went live 6 s after the build (3 health checks); a deployment with a made-up digest failed with the registry's "manifest unknown"; `docker stop` took 0.1 s, exit code 0, and the apps kept running; a container removed by hand came back;
   - the live run found that `USER 10001` runs in group 0, root's group. Fixed: a missing group becomes the uid, and group 0 is refused. `[RAN]` afterwards: `uid=10001 gid=10001`;
   - 12 planted bugs, each caught by a test.
-- 2026-11-21: M1 slice 4b-1, the agent's Docker client (`cfnode/internal/docker`):
+- 2026-11-21: M1 slice 4b-1, the deployer's Docker client (`cfnode/internal/docker`):
   - the lab first `[RAN]`: Docker 29.9.3 answers plain HTTP on `/var/run/docker.sock` (API 1.56). A pull by digest needs the registry login in the `X-Registry-Auth` header. A container created with ADR-0012's flags ran as uid 10001, with a read-only root, a writable `/tmp` and no capabilities, and the host reached it at its IP;
   - API version pinned to 1.44 (Docker 25), so a daemon upgrade can't change the answers;
   - an image keeps its USER only when it is a number other than 0; anything else runs as 10001:10001, because a name could be uid 0 in the image's own `/etc/passwd` (stricter than ADR-0012's wording);
@@ -181,6 +186,7 @@
 - **`make contracts` (M1).** `local-setup.md` plans a target that validates `contracts/v1.yaml`; it isn't built. Today the check is a command in CLAUDE.md. Decide at the M1 review: build it, or drop it from the plan.
 - **Staging hostnames.** ADR-0010 names production (`<slug>`) and previews (`pr-<n>-<slug>`), but not staging environments. The unique hostname column stops collisions in any case. The naming rule is decided in M7, with the branch type policies.
 - **Connecting a GitHub repository (M3).** The API must check that the user can access the GitHub App installation before linking one of its repositories. The schema already lets only one organization own a repository.
+- **Rename "node"?** It means a machine, but reads as Node.js (plain-names rule). Renaming touches the `node` table (a migration), the `/v1/nodes/...` paths, the contract and the binary `cfnode`. Your call; until then it stays.
 
 ## M1 plan (approved 2026-11-06)
 
@@ -190,9 +196,9 @@
   1. git init, skeleton, PostgreSQL, migrations (ADR-0014), `GET /healthz`.
   2. Control-plane API for M1, in three deliveries: 2a dashboard (repositories, projects, builds), 2b runner tokens, register and claim, 2c logs, complete and reading a log.
   3. cfnode runner: the claim loop (YOU BUILD IT), then clone, BuildKit build and push.
-  4. cfnode agent and Nginx, with the M1 shortcut (ADR-0005): a succeeded build creates the deployment (D1), then stop old, start new. It moved here from slice 2 because a deployment needs a node, and nodes register with the agent. The real reconciliation loop is M6's YOU BUILD IT.
+  4. cfnode deployer and Nginx, with the M1 shortcut (ADR-0005): a succeeded build creates the deployment (D1), then stop old, start new. It moved here from slice 2 because a deployment needs a node, and nodes register with the deployer. The real reconciliation loop is M6's YOU BUILD IT.
   5. `make demo` with the fixture app in Gitea. Then break it (kill the runner mid-build), review, explain-back.
-- **Decided:** the agent uses stdlib HTTP on the Docker socket; the worker starts in M2; `git init` done.
+- **Decided:** the deployer uses stdlib HTTP on the Docker socket; the worker starts in M2; `git init` done.
 - **Defaults unless you object:**
   - Clone with the git CLI (ADR-0008: depth 1, no submodules, no LFS).
   - Trigger builds with curl. No CLI.

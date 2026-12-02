@@ -28,5 +28,5 @@ Option 1.
 
 - Transactions and row locks are written explicitly in SQL, through psycopg 3 (ADR-0014): more code than Rails, but visible.
 - Background work is a few small loops, each over one table with a status column (webhook deliveries, expired leases, commit-status outbox), each claimed with row locks. No generic task framework until there are more than about five loops.
-- The runner and agent are Go, as the spec decides: one static binary per node. BuildKit's own client is a Go package (`github.com/moby/buildkit/client` `[SOURCE]`), and GitLab Runner is Go `[SOURCE]`.
+- The runner and deployer are Go, as the spec decides: one static binary per node. BuildKit's own client is a Go package (`github.com/moby/buildkit/client` `[SOURCE]`), and GitLab Runner is Go `[SOURCE]`.
 - Three languages in total: Python, Go, TypeScript. No more without approval.

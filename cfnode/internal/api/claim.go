@@ -1,4 +1,4 @@
-// Package api is the runner's and the agent's side of the node API (contracts/v1.yaml): the JSON messages they
+// Package api is the runner's and the deployer's side of the node API (contracts/v1.yaml): the JSON messages they
 // exchange with the control plane, and Client, which sends them.
 package api
 

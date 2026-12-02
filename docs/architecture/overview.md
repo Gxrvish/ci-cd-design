@@ -20,7 +20,7 @@ flowchart TB
 
     subgraph Node["Data plane node: one per machine"]
         Runner[cfnode runner]
-        Agent[cfnode agent]
+        Deployer[cfnode deployer]
         BK[rootless buildkitd<br/>one per runner]
         Docker[dockerd]
         Proxy[Nginx node proxy]
@@ -40,11 +40,11 @@ flowchart TB
     Runner -- "HTTPS: claim, heartbeat, logs, complete" --> API
     Runner -- clone with short-lived token --> Git
     Runner -- build graph --> BK -- push --> Reg
-    Agent -- "HTTPS: desired state, observed state" --> API
-    Agent --> Docker
+    Deployer -- "HTTPS: desired state, observed state" --> API
+    Deployer --> Docker
     Docker -- pull by digest --> Reg
     Docker --> Apps
-    Agent -- render config, reload --> Proxy
+    Deployer -- render config, reload --> Proxy
     Proxy --> Apps
     Dev -- app traffic --> Proxy
 ```
@@ -53,8 +53,8 @@ Changes from the draft in `docs/spec.md` 5.3, all `[OUR DECISION]`:
 
 1. No separate scheduler process. A claim happens inside the runner's own API request (ADR-0003). The reaper, supersede, webhook processing and commit statuses run as loops in one Worker process.
 2. The webhook endpoint is a route of the API process, not its own service. It only verifies, stores and returns (ADR-0004).
-3. The runner talks only to `buildkitd`, never to `dockerd`. Only the agent touches `dockerd`. Tests run as a build stage (ADR-0008).
-4. The agent owns its node's proxy config: it renders the file and reloads Nginx. Runbot does the same per builder `[SOURCE]` (ADR-0005).
+3. The runner talks only to `buildkitd`, never to `dockerd`. Only the deployer touches `dockerd`. Tests run as a build stage (ADR-0008).
+4. The deployer owns its node's proxy config: it renders the file and reloads Nginx. Runbot does the same per builder `[SOURCE]` (ADR-0005).
 5. Only the Worker posts commit statuses, and only from accepted results. A zombie runner can't post (ADR-0003).
 6. Object storage arrives in M4 (log archive). If the runner ever uploads artifacts, it gets presigned URLs scoped to its job, never storage credentials.
 
@@ -66,7 +66,7 @@ Changes from the draft in `docs/spec.md` 5.3, all `[OUR DECISION]`:
 | Worker | container `worker`, same image | stored webhooks → builds, supersede, lease reaper, commit statuses, GC, log archive | serve HTTP |
 | PostgreSQL | container | single source of truth: state, job queue, events, hot log chunks | hold images, artifacts or unbounded logs |
 | cfnode runner | one per node | register, poll, claim, heartbeat, clone the exact SHA, detect and plan, drive buildkitd, push, stream logs, report | execute repo code in its own process, hold long-lived Git or registry admin credentials |
-| cfnode agent | one per node (same Go binary) | poll desired state, reconcile app containers (found by label), health checks, render and reload node proxy, report observed state | decide what should run |
+| cfnode deployer | one per node (same Go binary) | poll desired state, reconcile app containers (found by label), health checks, render and reload node proxy, report observed state | decide what should run |
 | buildkitd | rootless container per runner, reached only through a Unix socket shared with that runner (ADR-0009) | execute the build graph in its own sandboxed containers; layer cache | be reachable from app containers or over TCP; share its cache across organizations or pools |
 | Registry | container | images by digest | accept pushes from app containers |
 | Nginx | container per node | route by `Host` header to app containers; joins every environment's own network (ADR-0010) | expose app containers directly |
@@ -84,7 +84,7 @@ sequenceDiagram
     participant R as Runner
     participant BK as buildkitd
     participant Reg as Registry
-    participant A as Agent
+    participant A as Deployer
     participant P as Nginx
 
     Dev->>Git: git push
@@ -120,7 +120,7 @@ sequenceDiagram
     Dev->>P: https://app.cloudforge.localhost
 ```
 
-## 4. Runner and agent protocol (conceptual)
+## 4. Runner and deployer protocol (conceptual)
 
 Exact paths and schemas: `contracts/v1.yaml`. Status code meanings are fixed here.
 
@@ -133,14 +133,14 @@ Exact paths and schemas: `contracts/v1.yaml`. Status code meanings are fixed her
 | `POST /v1/jobs/{id}/attempts/{n}/steps` | job token + attempt | step status (clone, detect, build, test, push) | 200; 409 stale |
 | `POST /v1/jobs/{id}/attempts/{n}/complete` | job token + attempt | final result + image digest | 200, also for an identical repeat; 409 stale or different result |
 | `POST /v1/jobs/{id}/attempts/{n}/release` | job token + attempt | give the job back (graceful shutdown) | 200; 409 stale |
-| `POST /v1/nodes/register` | one-time registration token | exchange for an agent credential | 201 credential; 400 name taken; 401 token used or expired |
-| `GET /v1/nodes/me/desired` | agent credential | networks, deployments, routes, generation | 200 |
-| `POST /v1/nodes/me/observed` | agent credential | health per deployment, routed deployments, applied generation | 200 |
+| `POST /v1/nodes/register` | one-time registration token | exchange for a deployer credential | 201 credential; 400 name taken; 401 token used or expired |
+| `GET /v1/nodes/me/desired` | deployer credential | networks, deployments, routes, generation | 200 |
+| `POST /v1/nodes/me/observed` | deployer credential | health per deployment, routed deployments, applied generation | 200 |
 
 Rules:
 - `409` always means "you are fenced: stop this job and kill its containers". `401` means bad credential.
 - Every `2xx` answer to a job-scoped call (heartbeat, logs, steps) carries the cancel flag, as GitLab does with its `Job-Status` header `[SOURCE]`. While logs flow, a cancel reaches the runner in about 1 s; otherwise within one heartbeat (10 s).
-- Runner and agent credentials are separate, because desired state contains runtime secrets that a runner must not read.
+- Runner and deployer credentials are separate, because desired state contains runtime secrets that a runner must not read.
 
 ```mermaid
 sequenceDiagram

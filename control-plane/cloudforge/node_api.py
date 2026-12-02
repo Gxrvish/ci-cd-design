@@ -1,11 +1,11 @@
-"""Node API for runners and agents, the M1 part (contracts/v1.yaml).
+"""Node API for runners and deployers, the M1 part (contracts/v1.yaml).
 
 A runner meets three secrets, each a bearer token in the Authorization header:
 1. a registration token (from POST /api/orgs/{org}/runner-tokens) registers it once and returns its credential;
 2. the credential authenticates each claim, and each claim returns a new job token;
 3. the job token authenticates that attempt's job calls: logs, then complete.
 
-An agent meets two: a node registration token (from POST /api/node-tokens), and the credential it returns. The
+A deployer meets two: a node registration token (from POST /api/node-tokens), and the credential it returns. The
 credential reads the node's desired state and reports what runs (ADR-0005, cloudforge/deployments.py).
 
 M1 is the happy path, allowed to be bad (spec M1). Leases are set but never enforced, claims take no SKIP LOCKED,
@@ -379,7 +379,7 @@ async def complete_job(body: Completion, job: Annotated[Job, Depends(_job)], con
 
 @router.post("/nodes/register", status_code=201)
 async def register_node(body: NodeRegistration, token: Secret, conn: Connection) -> Credential:
-    """Register a node's agent with a one-time node registration token, and return its credential, shown once.
+    """Register a node's deployer with a one-time node registration token, and return its credential, shown once.
 
     401 for an unknown, used or expired token, or a runner's token. 400 if the name is registered already.
     """
@@ -425,7 +425,7 @@ NodeId = Annotated[int, Depends(_node)]
 
 @router.get("/nodes/me/desired")
 async def desired_state(node_id: NodeId, conn: Connection) -> deployments.DesiredState:
-    """What should run on this node, and where traffic goes (ADR-0005). The agent polls it every 2 s.
+    """What should run on this node, and where traffic goes (ADR-0005). The deployer polls it every 2 s.
 
     The credential names the node, so a node can't ask for another node's deployments. 401 for a bad credential.
     """

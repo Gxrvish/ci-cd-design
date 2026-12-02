@@ -7,7 +7,7 @@ The Build and Job state machines, with the lease logic, are YOU BUILD IT in M2. 
 
 1. A state is a decision the control plane made. Facts reported from outside are stored as observations with timestamps, not as states. Examples: a runner is online, a container is healthy, a route is applied. So no reaper ever has to "mark something offline".
 2. Every transition is one compare-and-set: `UPDATE ... SET state = :to WHERE id = :id AND state = :from`. Zero rows updated means someone else moved first. The caller then answers 409 or does nothing; it never retries blindly.
-3. The same transaction inserts one event row with the entity id, from, to, a reason code, the actor (`user:<id>`, `runner:<id>`, `agent:<node>`, `worker`) and database time. Job events also record the attempt.
+3. The same transaction inserts one event row with the entity id, from, to, a reason code, the actor (`user:<id>`, `runner:<id>`, `deployer:<node>`, `worker`) and database time. Job events also record the attempt.
 4. The database backs this up. A `CHECK` lists the valid states. One trigger function rejects any (old, new) pair missing from an allowed-transition table. That table is generated from the same transition map the Python service uses, and a unit test compares the two.
 5. Terminal states are final. Trying the same commit again means a new Build (rebuild) or a new Deployment (redeploy, rollback).
 
@@ -100,17 +100,17 @@ stateDiagram-v2
 | # | From → to | Trigger | Actor | Guard | Also in the same transaction |
 |---|---|---|---|---|---|
 | D1 | new → pending | build succeeded for an environment that auto-deploys; or a user redeploys or rolls back | Worker, API | the build succeeded (data-model.md, composite key); the build matches the environment: same project, same target, and trusted if the environment is production or staging (ADR-0013) | node's desired generation + 1; an older pending deployment of the environment → cancelled (D6) |
-| D2 | pending → live | agent reports it healthy | API, on the observed-state report | the report is for the current generation | old live deployment → draining (D4) first, then this one → live; route = this deployment; generation + 1 |
-| D3 | pending → failed | agent reports health failed, container exited or pull failed; or pending for more than 10 min | API, Worker | none | removed from desired state; the route doesn't move, so the old live deployment keeps serving |
+| D2 | pending → live | deployer reports it healthy | API, on the observed-state report | the report is for the current generation | old live deployment → draining (D4) first, then this one → live; route = this deployment; generation + 1 |
+| D3 | pending → failed | deployer reports health failed, container exited or pull failed; or pending for more than 10 min | API, Worker | none | removed from desired state; the route doesn't move, so the old live deployment keeps serving |
 | D4 | live → draining | a newer deployment went live (D2), or the environment closed (PR closed, M7) | API, Worker | none | route moves or disappears; generation + 1 |
 | D5 | draining → stopped | grace period over | Worker | `route_applied_at` + 30 s < `now()` | removed from desired state; the image is kept for rollback (retention, M8) |
 | D6 | pending → cancelled | newer deployment created, or environment closed | Worker, API | none | removed from desired state |
 
 Three details matter:
 
-- The grace timer starts when the agent reports the new route applied, not when the control plane decides. Otherwise the old container could stop while Nginx still sends it traffic.
+- The grace timer starts when the deployer reports the new route applied, not when the control plane decides. Otherwise the old container could stop while Nginx still sends it traffic.
 - Inside D2, the old deployment leaves `live` before the new one enters it. PostgreSQL checks a non-deferrable unique index whenever a row is inserted or modified, not at the end of the transaction `[DOCS]` (https://www.postgresql.org/docs/current/sql-createtable.html).
-- Health is an observation, not a state. A live deployment that turns unhealthy stays `live`: the agent restarts it, the dashboard shows it as unhealthy, and rollback is the user's decision. M6 may add automatic rollback.
+- Health is an observation, not a state. A live deployment that turns unhealthy stays `live`: the deployer restarts it, the dashboard shows it as unhealthy, and rollback is the user's decision. M6 may add automatic rollback.
 
 ## Runner
 
@@ -137,7 +137,7 @@ Graceful shutdown is local to the runner: stop claiming, let running jobs finish
 
 Spec 9 also says "deregister" on shutdown. `[OUR DECISION]`: we don't. The runner is a long-lived node service and registration tokens are one-time, so deregistering on every restart would need a new token each time. Deregistration is R4.
 
-A node (the agent) uses the same register and revoke steps (R1, R4) with its own token kind, and has no pause.
+A node (the deployer) uses the same register and revoke steps (R1, R4) with its own token kind, and has no pause.
 
 ## Build steps (no transition table)
 

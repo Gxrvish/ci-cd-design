@@ -5,7 +5,7 @@ info:
   description: |
     Status: accepted 2026-11-06 (Gate C parts 2a and 2b).
 
-    The runner and the agent live in one Go binary, cfnode (overview.md, section 4).
+    The runner and the deployer live in one Go binary, cfnode (overview.md, section 4).
     The FastAPI implementation and the Go client are both tested against this file.
 
     Rules for every call:
@@ -17,7 +17,7 @@ info:
     - Error bodies are FastAPI's default, `{"detail": "..."}`. Only 416 adds a field.
     - Every 2xx answer to heartbeat, logs and steps carries `cancel_requested`.
     - 422: the body failed validation. FastAPI's default body, where `detail` is a list. A client bug: don't retry.
-    - M1 stub until M8: registry logins come from the runner's and the agent's own config (ADR-0009).
+    - M1 stub until M8: registry logins come from the runner's and the deployer's own config (ADR-0009).
 
 paths:
   /v1/runners/register:
@@ -158,8 +158,8 @@ paths:
 
   /v1/nodes/register:
     post:
-      tags: [agent]
-      summary: Exchange a one-time node registration token for an agent credential (R1 for nodes).
+      tags: [deployer]
+      summary: Exchange a one-time node registration token for a deployer credential (R1 for nodes).
       security: [{registrationToken: []}]
       requestBody:
         required: true
@@ -181,7 +181,7 @@ paths:
 
   /v1/nodes/me/desired:
     get:
-      tags: [agent]
+      tags: [deployer]
       summary: What should run on this node, and where traffic goes (ADR-0005).
       description: |
         The credential identifies the node, so the path has no node id: one check less that could
@@ -206,7 +206,7 @@ paths:
 
   /v1/nodes/me/observed:
     post:
-      tags: [agent]
+      tags: [deployer]
       summary: Report what actually runs on this node.
       description: |
         Facts, not decisions (state-machines.md rule 1). The server acts on them:
@@ -438,7 +438,7 @@ components:
           pattern: '^[^@\s]+@sha256:[0-9a-f]{64}$'
           description: Pull by digest, never by tag.
         network: {type: string, pattern: '^cf-env-[1-9][0-9]*$'}
-        port: {type: integer, minimum: 1, maximum: 65535, description: The app listens here; the agent sets PORT.}
+        port: {type: integer, minimum: 1, maximum: 65535, description: The app listens here; the deployer sets PORT.}
         health_path: {type: string, pattern: '^/'}
         limits: {$ref: '#/components/schemas/Limits'}
         env:
@@ -490,7 +490,7 @@ components:
           type: string
           enum: [starting, healthy, unhealthy, exited]
           description: |
-            The agent sends `GET <health_path>` to `port` every 2 s, with a 2 s timeout. A 2xx or 3xx answer is good [OUR DECISION].
+            The deployer sends `GET <health_path>` to `port` every 2 s, with a 2 s timeout. A 2xx or 3xx answer is good [OUR DECISION].
             - starting: running, no healthy answer yet, for at most 120 s since start.
             - healthy: 3 good answers in a row.
             - unhealthy: no healthy answer within 120 s of start, or 3 bad answers in a row after that.

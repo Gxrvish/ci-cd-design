@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "CloudForge",
-    "description": "CloudForge's HTTP API, M1 part (docs/api/dashboard.md, contracts/v1.yaml). Start the stack with `make up`.\n\nClick any request: it first creates the demo repository, project or build it needs (collection script). Run the whole collection (Runner) to see the full flow. After `make clean`, reset the variables.\n\nThe stack's runner claims a queued build within a second. The demo builds use a made-up repository and commit, so it fails them at clone (`step_failed:clone`). For a real build, connect a repository that exists in Gitea (`http://127.0.0.1:3000`) and put one of its commits in `commitSha`.\n\nThe Runner API requests play a second runner by hand. If `Claim a job` answers 204, the stack's runner took the build first: `docker compose stop runner` leaves the queue to you.\n\nThe Agent API requests play a node's agent by hand. A succeeded build creates a deployment on the node whose agent polled last: usually the stack's agent, which runs the image, and the app then answers at `http://<slug>.cloudforge.localhost:8080`. A deployment of the hand-completed demo build fails, because its digest is made up.",
+    "description": "CloudForge's HTTP API, M1 part (docs/api/dashboard.md, contracts/v1.yaml). Start the stack with `make up`.\n\nClick any request: it first creates the demo repository, project or build it needs (collection script). Run the whole collection (Runner) to see the full flow. After `make clean`, reset the variables.\n\nThe stack's runner claims a queued build within a second. The demo builds use a made-up repository and commit, so it fails them at clone (`step_failed:clone`). For a real build, connect a repository that exists in Gitea (`http://127.0.0.1:3000`) and put one of its commits in `commitSha`.\n\nThe Runner API requests play a second runner by hand. If `Claim a job` answers 204, the stack's runner took the build first: `docker compose stop runner` leaves the queue to you.\n\nThe Deployer API requests play a node's deployer by hand. A succeeded build creates a deployment on the node whose deployer polled last: usually the stack's deployer, which runs the image, and the app then answers at `http://<slug>.cloudforge.localhost:8080`. A deployment of the hand-completed demo build fails, because its digest is made up.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -341,7 +341,7 @@
       ]
     },
     {
-      "name": "Agent API (M1)",
+      "name": "Deployer API (M1)",
       "item": [
         {
           "name": "Create a node token",

@@ -1,5 +1,5 @@
 // Package docker is CloudForge's small client of the Docker Engine API: plain HTTP over the daemon's Unix socket,
-// with Go's standard library only (M1 plan: no SDK, no CLI). It has only the calls the agent needs, and every
+// with Go's standard library only (M1 plan: no SDK, no CLI). It has only the calls the deployer needs, and every
 // container it starts gets ADR-0012's protections.
 //
 // The docker command is a client of the same API (https://docs.docker.com/reference/api/engine/): `docker ps`, for
@@ -45,14 +45,14 @@ func New(socket string) *Client {
 	return &Client{&http.Client{Transport: &http.Transport{DialContext: dial}}}
 }
 
-// Auth is a registry login. The daemon, not the agent, connects to the registry, so the login travels with the pull.
+// Auth is a registry login. The daemon, not the deployer, connects to the registry, so the login travels with the pull.
 type Auth struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	Server   string `json:"serveraddress"` // such as 127.0.0.1:5000
 }
 
-// Container is one row of GET /containers/json: the fields the agent reads.
+// Container is one row of GET /containers/json: the fields the deployer reads.
 type Container struct {
 	ID              string `json:"Id"`
 	Labels          map[string]string
@@ -63,7 +63,7 @@ type Container struct {
 	}
 }
 
-// Spec is the agent's side of a container: what to run, where, and its share of the machine. Run adds the rest.
+// Spec is the deployer's side of a container: what to run, where, and its share of the machine. Run adds the rest.
 type Spec struct {
 	Name    string // such as cf-d12
 	Image   string // by digest, such as 127.0.0.1:5000/default/hello@sha256:...

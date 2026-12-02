@@ -45,7 +45,7 @@ Before M4 there is no login (a stub, ADR-0015). A seeded organization, `default`
 | M1 | `POST /api/orgs/{org}/projects` | admin | also creates the production branch and environment |
 | M1 | `POST /api/projects/{slug}/builds` | developer | manual build of an exact SHA; the branch defaults to production |
 | M1 | `POST /api/orgs/{org}/runner-tokens` | admin | body `{pool}`; one runner, valid 1 hour. Brought forward from M4 so `make register` and Postman need no extra tool |
-| M1 | `POST /api/node-tokens` | platform admin | one-time agent registration token. Brought forward from M4, like runner tokens |
+| M1 | `POST /api/node-tokens` | platform admin | one-time deployer registration token. Brought forward from M4, like runner tokens |
 | M1 | `GET /api/builds/{id}` | viewer | steps per attempt; an archived attempt's log has a short-lived download URL |
 | M2 | `POST /api/builds/{id}/cancel`, `.../rebuild` | developer | J11 or the cancel flag; a rebuild is a new build |
 | M3 | `POST /webhooks/github`, `POST /webhooks/gitea/{repository_id}` | signature | rules in ADR-0004: 202, also for duplicates; 401 for a bad signature |

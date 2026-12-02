@@ -1,4 +1,4 @@
-# A Next.js app as CloudForge M1 runs it: the runner's buildkitd builds this file, and the agent runs the image's
+# A Next.js app as CloudForge M1 runs it: the runner's buildkitd builds this file, and the deployer runs the image's
 # CMD with PORT=8080 set. `npm run dev` never runs here: it is for your own machine.
 
 # Stage 1: install the exact versions in package-lock.json, then compile the app.

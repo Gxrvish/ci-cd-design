@@ -1,6 +1,6 @@
 # YOU BUILD IT (M1): the runner's claim loop
 
-Status: shown 2026-11-06. You chose SHOW ME plus a walkthrough: the loop in `cfnode/internal/runner/loop.go` is mine, and all 6 tests pass. You write Go later (M6's agent loop), with this as background.
+Status: shown 2026-11-06. You chose SHOW ME plus a walkthrough: the loop in `cfnode/internal/runner/loop.go` is mine, and all 6 tests pass. You write Go later (M6's deployer loop), with this as background.
 
 ## The rules (one test each)
 

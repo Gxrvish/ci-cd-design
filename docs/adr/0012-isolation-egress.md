@@ -53,12 +53,12 @@ Spec 12: a preview never modifies production, reads its secrets or routes traffi
 | output size | image size is checked after push; over the project limit (default 2 GiB) fails the build | runner, API |
 | trust | fork builds only on the `untrusted` pool | ADR-0013 |
 
-### Apps (containers the agent runs)
+### Apps (containers the deployer runs)
 
 - **Security flags:** `--cap-drop ALL`, `--security-opt no-new-privileges`, and Docker's default seccomp and AppArmor profiles.
 - **Never:** `--privileged`, a Docker socket, or a host path mount.
 - **User:**
-  - The image's `USER`, if it isn't root. Otherwise the agent forces uid:gid `10001:10001`.
+  - The image's `USER`, if it isn't root. Otherwise the deployer forces uid:gid `10001:10001`.
   - Generated Dockerfiles always set a non-root user.
   - An app that only works as root fails to start, and the dashboard says why.
 - **Filesystem:**
@@ -66,7 +66,7 @@ Spec 12: a preview never modifies production, reads its secrets or routes traffi
   - A size-limited `tmpfs` covers `/tmp` and any writable path the strategy declares (for example Next.js `.next/cache`).
   - That is the disk limit for apps on ext4. `[INFERRED]` tmpfs pages count toward the container's memory limit.
 - **Limits:** CPU, memory and pids come from the environment's branch-type policy (ADR-0013). The Docker log driver gets a size cap.
-- **Cleanup:** the agent removes every container that is no longer in its desired state.
+- **Cleanup:** the deployer removes every container that is no longer in its desired state.
 
 ### Network
 
@@ -101,7 +101,7 @@ These limits are stated in the docs and in the dashboard:
 1. **One shared kernel.** A kernel exploit from any build or app owns the host. Rootless BuildKit lowers where an escape lands, to an unprivileged user; it does not remove kernel bugs.
 2. **Exfiltration over the allowed egress.** A build or app can send anything it can read to the internet. A build can read its own build-phase secrets, and npm `postinstall` scripts run with network access.
 3. **Shared resources without a limit:** disk I/O, network bandwidth, CPU caches (side channels).
-4. **Root-equivalent access on each node:** the `docker` group and the agent.
+4. **Root-equivalent access on each node:** the `docker` group and the deployer.
 
 ### Stronger isolation
 

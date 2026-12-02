@@ -24,7 +24,7 @@ type Deployment struct {
 	ID         int64    `json:"id"`
 	Image      string   `json:"image"` // by digest, such as 127.0.0.1:5000/default/hello@sha256:...
 	Network    string   `json:"network"`
-	Port       int      `json:"port"` // the app listens here; the agent sets PORT
+	Port       int      `json:"port"` // the app listens here; the deployer sets PORT
 	HealthPath string   `json:"health_path"`
 	Limits     Limits   `json:"limits"`
 	Env        []Secret `json:"env"` // runtime variables, from M4 (ADR-0007)
@@ -52,7 +52,7 @@ type ObservedState struct {
 	ProxyError          *string       `json:"proxy_error"` // nil: the last Nginx reload worked
 }
 
-// Observation is one deployment's container, as the agent sees it.
+// Observation is one deployment's container, as the deployer sees it.
 type Observation struct {
 	ID     int64  `json:"id"`
 	Health string `json:"health"`           // starting, healthy, unhealthy or exited

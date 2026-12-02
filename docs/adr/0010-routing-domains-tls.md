@@ -13,7 +13,7 @@ Status: accepted 2026-11-06 (Gate B part 3). Amended 2026-11-06 by ADR-0015: the
   - App containers are never exposed directly.
 - Spec 5.2.8, open to challenge at Gate B: one shared Docker network, with Nginx reaching apps by container name.
 - Spec 5.2.9: use `*.cloudforge.localhost` and document a dnsmasq fallback.
-- ADR-0005 (accepted): the agent owns its node's proxy config.
+- ADR-0005 (accepted): the deployer owns its node's proxy config.
 
 ## Evidence
 
@@ -49,25 +49,25 @@ Nginx (option 1), and one network per environment (option C).
 
 ### Routing
 
-- The agent renders one file from its desired state:
+- The deployer renders one file from its desired state:
   - a `map $host $cf_upstream` from hostname to `<container>:<port>`;
   - one `server` block with `proxy_pass http://$cf_upstream`;
   - `resolver 127.0.0.11 valid=5s`.
 
   Unknown hosts get a 404 page.
-- To apply a change, the agent:
+- To apply a change, the deployer:
   1. writes the file;
   2. runs `nginx -t` inside the Nginx container;
   3. reloads Nginx;
   4. reports the route generation as applied (ADR-0005).
 
-  If the test fails, the agent restores the old file and reports the error.
+  If the test fails, the deployer restores the old file and reports the error.
 - Because `proxy_pass` uses a variable, the container's IP is looked up per request, so a container restarted with a new IP needs no reload.
 - In development, Nginx publishes its ports on `127.0.0.1` and `::1` only. It needs `::1` because this host resolves `*.localhost` to `::1` first (see above).
 
 ### Networks
 
-- **Creation:** for each environment, the agent creates a Docker network `cf-env-<id>`, with a /27 subnet taken from a configurable CloudForge /16.
+- **Creation:** for each environment, the deployer creates a Docker network `cf-env-<id>`, with a /27 subnet taken from a configurable CloudForge /16.
 - **Members:**
   - Nginx, which joins every environment network;
   - that environment's app containers (blue and green);
@@ -103,7 +103,7 @@ Nginx (option 1), and one network per environment (option C).
   - DNS-01 for the wildcard covering generated hostnames, because HTTP-01 can't issue wildcards.
   - HTTP-01 for each custom domain, with Nginx serving `/.well-known/acme-challenge/` from a shared directory.
   - The ACME client (lego or certbot, as a container) is chosen in M8.
-  - The Worker renews a certificate 30 days before it expires, and the agent reloads Nginx.
+  - The Worker renews a certificate 30 days before it expires, and the deployer reloads Nginx.
 - **Custom domains:**
   1. The user adds a TXT record `_cloudforge-verify.<domain>` containing the domain's `verification_token`.
   2. The Worker checks the record and sets `verified_at`.
@@ -127,7 +127,7 @@ Nginx (option 1), and one network per environment (option C).
 - **Caddy:**
   - It would mean less code in M8: built-in ACME, renewal, an internal CA and on-demand certificates.
   - The cost is that it hides the TLS work the spec wants you to be able to explain.
-  - If M8's ACME work proves too heavy, Caddy is the swap. Only the agent's renderer changes.
+  - If M8's ACME work proves too heavy, Caddy is the swap. Only the deployer's renderer changes.
 - **Network options:**
   - A lets every app reach every other app, which breaks spec 16 and spec 12 (a preview reaching production).
   - B blocks Nginx as well, so apps would need host ports.

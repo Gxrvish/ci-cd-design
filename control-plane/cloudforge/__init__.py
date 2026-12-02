@@ -1,6 +1,6 @@
 """The CloudForge control plane: an HTTP API that keeps all state in PostgreSQL (docs/codebase-map.md).
 
-It never runs repository code and never talks to Docker: runners and agents do that, and call this API.
+It never runs repository code and never talks to Docker: runners and deployers do that, and call this API.
 
 Modules, in the order a request meets them:
 - api: the FastAPI app. It opens the database pool and mounts the two routers.

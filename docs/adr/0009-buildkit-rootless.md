@@ -71,7 +71,7 @@ So:
 
 ### Registry access
 
-- **M1:** the registry (`registry:2`) uses htpasswd basic auth, with one account for runners and one for agents.
+- **M1:** the registry (`registry:2`) uses htpasswd basic auth, with one account for runners and one for deployers.
   - Basic auth has no per-repository permissions `[INFERRED]`, so a stolen runner credential can push to and pull from any repository.
   - This goes into `docs/stubs.md`.
 - **M8:** token auth. Each claim response carries a short-lived token scoped to `repository:<org>/<project>:push,pull`. The runner then holds no long-lived registry credential (spec 16, job-scoped credentials).

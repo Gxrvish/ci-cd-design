@@ -1,4 +1,4 @@
-package agent
+package deployer
 
 // Tests with a fake API, a fake Docker daemon and fake health checks. The ones that need time run in a synctest
 // bubble, whose fake clock jumps ahead when every goroutine waits.
@@ -146,16 +146,16 @@ var deployment1 = api.Deployment{
 	Limits: api.Limits{CPUs: 1, MemoryBytes: 512 << 20, Pids: 256},
 }
 
-// newAgent is an agent whose desired state is deployment 1 on cf-env-1, at generation 4, and whose health checks
+// newDeployer is a deployer whose desired state is deployment 1 on cf-env-1, at generation 4, and whose health checks
 // answer good while *good is true. Its routes file is in a new temporary folder.
-func newAgent(t *testing.T, good *bool) (*Agent, *fakeAPI, *fakeDocker) {
+func newDeployer(t *testing.T, good *bool) (*Deployer, *fakeAPI, *fakeDocker) {
 	desired := api.DesiredState{Generation: 4, Networks: []api.Network{{Name: "cf-env-1", Subnet: "10.42.0.32/27"}},
 		Deployments: []api.Deployment{deployment1}}
 	control := &fakeAPI{desired: desired}
 	daemon := &fakeDocker{networks: map[string]string{}, containers: map[string]docker.Container{}, joined: map[string]bool{}}
 	probe := func(context.Context, string) bool { return *good }
 	nginx := Nginx{Container: "nginx", File: filepath.Join(t.TempDir(), "apps.conf")}
-	return &Agent{API: control, Docker: daemon, Probe: probe, Nginx: nginx}, control, daemon
+	return &Deployer{API: control, Docker: daemon, Probe: probe, Nginx: nginx}, control, daemon
 }
 
 // healths returns the health reported for deployment 1, report after report.
@@ -169,7 +169,7 @@ func healths(control *fakeAPI) []string {
 
 func TestARoundRunsWhatIsListedAndRemovesTheRest(t *testing.T) {
 	good := true
-	a, control, daemon := newAgent(t, &good)
+	a, control, daemon := newDeployer(t, &good)
 	daemon.networks["cf-env-9"] = "10.42.1.32/27"
 	daemon.joined["cf-env-9"] = true
 	daemon.containers["cf-d9"] = running(9, "cf-env-9") // a deployment that is no longer listed
@@ -201,7 +201,7 @@ func TestARoundRunsWhatIsListedAndRemovesTheRest(t *testing.T) {
 
 func TestHealthyAfter3GoodAnswersAndUnhealthyAfter3Bad(t *testing.T) {
 	good := true
-	a, control, _ := newAgent(t, &good)
+	a, control, _ := newDeployer(t, &good)
 
 	for range 4 { // the first round starts the container; each later one checks it once
 		a.round(t.Context())
@@ -220,7 +220,7 @@ func TestHealthyAfter3GoodAnswersAndUnhealthyAfter3Bad(t *testing.T) {
 func TestUnhealthyWhenNotHealthyWithin120Seconds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		good := false
-		a, control, _ := newAgent(t, &good)
+		a, control, _ := newDeployer(t, &good)
 
 		a.round(t.Context()) // starts it
 		time.Sleep(120 * time.Second)
@@ -236,7 +236,7 @@ func TestUnhealthyWhenNotHealthyWithin120Seconds(t *testing.T) {
 
 func TestFailuresToStartOrToKeepRunningAreReportedAsExited(t *testing.T) {
 	good := true
-	a, control, daemon := newAgent(t, &good)
+	a, control, daemon := newDeployer(t, &good)
 	daemon.pullErr = errors.New("manifest unknown")
 
 	a.round(t.Context())
@@ -256,7 +256,7 @@ func TestFailuresToStartOrToKeepRunningAreReportedAsExited(t *testing.T) {
 func TestRunGoesOnAfterFailuresAndStopsOnARefusedCredential(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		good := true
-		a, control, _ := newAgent(t, &good)
+		a, control, _ := newDeployer(t, &good)
 		start := time.Now()
 		control.fail = func() error {
 			if time.Since(start) > 5*time.Second {
@@ -300,7 +300,7 @@ func TestProbeCountsARedirectAsGoodWithoutFollowingIt(t *testing.T) {
 
 func TestRoutesAreTestedAndReloadedOnlyWhenTheyChange(t *testing.T) {
 	good := true
-	a, control, daemon := newAgent(t, &good)
+	a, control, daemon := newDeployer(t, &good)
 	control.desired.Routes = []api.Route{
 		{Hostname: "hello.cloudforge.localhost", DeploymentID: 1},
 		{Hostname: "evil.localhost; include /etc/shadow", DeploymentID: 1}, // could end the map line: left out
@@ -324,7 +324,7 @@ func TestRoutesAreTestedAndReloadedOnlyWhenTheyChange(t *testing.T) {
 
 func TestAFailedNginxTestKeepsTheOldRoutes(t *testing.T) {
 	good := true
-	a, control, daemon := newAgent(t, &good)
+	a, control, daemon := newDeployer(t, &good)
 	os.WriteFile(a.Nginx.File, []byte("old routes\n"), 0o644)
 	daemon.execCode, daemon.execOutput = 1, "nginx: [emerg] host not found\n"
 	control.desired.Routes = []api.Route{{Hostname: "hello.cloudforge.localhost", DeploymentID: 1}}

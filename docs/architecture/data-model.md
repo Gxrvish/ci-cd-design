@@ -6,7 +6,7 @@ Column lists show keys and the columns that rules depend on. The full DDL is `co
 The entities come from `docs/spec.md` section 6. Four additions, all `[OUR DECISION]`:
 
 - **Environment**: where a project deploys to. That is its production branch, a staging branch, or one preview per PR. Deployments, domains and the "one live deployment" rule hang off it. Without it, a Deployment would need two optional parents (a branch or a PR).
-- **Node**: one machine running the agent. The protocol already addresses nodes (`/v1/nodes/{id}`), and the agent has its own credential (ADR-0005).
+- **Node**: one machine running the deployer. The protocol already addresses nodes (`/v1/nodes/{id}`), and the deployer has its own credential (ADR-0005).
 - **RegistrationToken**: the one-time tokens for runners and nodes (spec 16).
 - **BuildEvent, JobEvent, RunnerEvent**: the spec names DeploymentEvent. Every state machine gets the same kind of append-only table (`state-machines.md`).
 
@@ -241,7 +241,7 @@ erDiagram
         bigint node_id FK
         text state
         text trigger "auto, redeploy, rollback"
-        text observed_health "reported by the agent"
+        text observed_health "reported by the deployer"
         timestamptz route_applied_at
     }
     DEPLOYMENT_EVENT {

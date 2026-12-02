@@ -1,10 +1,10 @@
-// Package agent runs one node's apps. Every 2 s it reads the node's desired state, makes Docker and Nginx match it,
-// checks the apps' health and reports what it sees (ADR-0005): the control plane decides, the agent acts and reports
+// Package deployer runs one node's apps. Every 2 s it reads the node's desired state, makes Docker and Nginx match it,
+// checks the apps' health and reports what it sees (ADR-0005): the control plane decides, the deployer acts and reports
 // facts.
 //
 // It keeps nothing on disk. After a restart, the label on each container tells it which deployment the container
 // runs, so it continues from what is there, like a Kubernetes controller.
-package agent
+package deployer
 
 import (
 	"context"
@@ -23,23 +23,23 @@ import (
 	"cloudforge/cfnode/internal/docker"
 )
 
-// Label marks the containers the agent runs. Its value is the deployment's id.
+// Label marks the containers the deployer runs. Its value is the deployment's id.
 const Label = "cloudforge.deployment"
 
 const (
 	interval      = 2 * time.Second   // a round, and a health check, every 2 s (contracts/v1.yaml)
 	inARow        = 3                 // 3 good answers in a row make an app healthy; then 3 bad ones unhealthy
 	startWindow   = 120 * time.Second // an app that isn't healthy by then is unhealthy
-	networkPrefix = "cf-env-"         // the agent's networks, one per environment (ADR-0010)
+	networkPrefix = "cf-env-"         // the deployer's networks, one per environment (ADR-0010)
 )
 
-// API is the part of the node API that the agent calls. *api.Client has these methods.
+// API is the part of the node API that the deployer calls. *api.Client has these methods.
 type API interface {
 	Desired(ctx context.Context) (api.DesiredState, error)
 	Observe(ctx context.Context, seen api.ObservedState) error
 }
 
-// Docker is the part of the Docker daemon that the agent uses. *docker.Client has these methods.
+// Docker is the part of the Docker daemon that the deployer uses. *docker.Client has these methods.
 type Docker interface {
 	Networks(ctx context.Context, prefix string) ([]string, error)
 	CreateNetwork(ctx context.Context, name, subnet string) error
@@ -55,14 +55,14 @@ type Docker interface {
 	Signal(ctx context.Context, container, signal string) error
 }
 
-// Nginx is the node's proxy. Its configuration includes File, the routes file that the agent writes (ADR-0010).
+// Nginx is the node's proxy. Its configuration includes File, the routes file that the deployer writes (ADR-0010).
 type Nginx struct {
 	Container string // its container, such as cloudforge-nginx-1
-	File      string // the routes file, as the agent sees it, such as /routes/apps.conf
+	File      string // the routes file, as the deployer sees it, such as /routes/apps.conf
 }
 
-// Agent makes one node match its desired state. Fill in its exported fields, then call Run.
-type Agent struct {
+// Deployer makes one node match its desired state. Fill in its exported fields, then call Run.
+type Deployer struct {
 	API    API
 	Docker Docker
 	Login  docker.Auth                                // the registry login for pulls
@@ -75,7 +75,7 @@ type Agent struct {
 
 // Run does a round every 2 s until ctx is cancelled. A refused credential (401) stops it with an error. Any other
 // failure is logged, and the next round tries again.
-func (a *Agent) Run(ctx context.Context) error {
+func (a *Deployer) Run(ctx context.Context) error {
 	for {
 		err := a.round(ctx)
 		if errors.Is(err, api.ErrUnauthorized) {
@@ -94,7 +94,7 @@ func (a *Agent) Run(ctx context.Context) error {
 
 // round reads the desired state, makes Docker and Nginx match it, checks health, and reports, in the contract's
 // order.
-func (a *Agent) round(ctx context.Context) error {
+func (a *Deployer) round(ctx context.Context) error {
 	if a.histories == nil {
 		a.histories = map[int64]*history{}
 	}
@@ -141,7 +141,7 @@ func (a *Agent) round(ctx context.Context) error {
 
 // removeNetwork deletes a network that no environment lists, once Nginx has left it. The daemon refuses while an
 // app's container is still attached; the next round tries again.
-func (a *Agent) removeNetwork(ctx context.Context, name string, joined bool) {
+func (a *Deployer) removeNetwork(ctx context.Context, name string, joined bool) {
 	var err error
 	if joined {
 		err = a.Docker.Disconnect(ctx, name, a.Nginx.Container)
@@ -160,13 +160,13 @@ var hostChars = regexp.MustCompile(`^[a-z0-9.-]+$`)
 
 // route gives Nginx the desired routes, when they changed. It returns the deployments that Nginx routes to after
 // this round, and the output of a failed `nginx -t`, after which the old routes stay in place (ADR-0010).
-func (a *Agent) route(ctx context.Context, desired api.DesiredState) ([]int64, *string) {
+func (a *Deployer) route(ctx context.Context, desired api.DesiredState) ([]int64, *string) {
 	ports := map[int64]int{}
 	for _, d := range desired.Deployments {
 		ports[d.ID] = d.Port
 	}
 	routed := []int64{}
-	text := "# Written by the CloudForge agent: hostname, then container:port (infrastructure/nginx/apps.conf).\n"
+	text := "# Written by the CloudForge deployer: hostname, then container:port (infrastructure/nginx/apps.conf).\n"
 	for _, r := range desired.Routes {
 		if port, ok := ports[r.DeploymentID]; ok && hostChars.MatchString(r.Hostname) {
 			text += fmt.Sprintf("%s cf-d%d:%d;\n", r.Hostname, r.DeploymentID, port)
@@ -189,7 +189,7 @@ func (a *Agent) route(ctx context.Context, desired api.DesiredState) ([]int64, *
 
 // reload writes the routes file, has Nginx test its whole configuration, and reloads it. If the test fails, it
 // puts the old file back (none, when old is nil), so that a later reload or restart can't pick up the bad one.
-func (a *Agent) reload(ctx context.Context, text string, old []byte) error {
+func (a *Deployer) reload(ctx context.Context, text string, old []byte) error {
 	if err := os.WriteFile(a.Nginx.File, []byte(text), 0o644); err != nil {
 		return err
 	}
@@ -210,7 +210,7 @@ func (a *Agent) reload(ctx context.Context, text string, old []byte) error {
 }
 
 // keepListed removes the labeled containers that no deployment lists, and returns the others by deployment id.
-func (a *Agent) keepListed(ctx context.Context, listed []api.Deployment) (map[int64]docker.Container, error) {
+func (a *Deployer) keepListed(ctx context.Context, listed []api.Deployment) (map[int64]docker.Container, error) {
 	all, err := a.Docker.Containers(ctx, Label)
 	if err != nil {
 		return nil, err
@@ -232,7 +232,7 @@ func (a *Agent) keepListed(ctx context.Context, listed []api.Deployment) (map[in
 }
 
 // observe starts the deployment's container if it has none, or checks the one it has. c is empty when there is none.
-func (a *Agent) observe(ctx context.Context, d api.Deployment, c docker.Container) api.Observation {
+func (a *Deployer) observe(ctx context.Context, d api.Deployment, c docker.Container) api.Observation {
 	switch {
 	case c.ID == "":
 		if err := a.start(ctx, d); err != nil {
@@ -245,7 +245,7 @@ func (a *Agent) observe(ctx context.Context, d api.Deployment, c docker.Containe
 		return api.Observation{ID: d.ID, Health: "exited", Detail: c.Status}
 	}
 	h := a.histories[d.ID]
-	if h == nil { // the agent restarted while the container ran: its checks start over
+	if h == nil { // the deployer restarted while the container ran: its checks start over
 		h = &history{since: time.Now()}
 		a.histories[d.ID] = h
 	}
@@ -255,7 +255,7 @@ func (a *Agent) observe(ctx context.Context, d api.Deployment, c docker.Containe
 }
 
 // start pulls the deployment's image by digest, and runs it as cf-d<id> with PORT set.
-func (a *Agent) start(ctx context.Context, d api.Deployment) error {
+func (a *Deployer) start(ctx context.Context, d api.Deployment) error {
 	if err := a.Docker.Pull(ctx, d.Image, a.Login); err != nil {
 		return err
 	}
@@ -276,7 +276,7 @@ func (a *Agent) start(ctx context.Context, d api.Deployment) error {
 	})
 }
 
-// history holds one container's health checks since the agent started it, or first saw it running.
+// history holds one container's health checks since the deployer started it, or first saw it running.
 type history struct {
 	since      time.Time
 	good, bad  int  // answers in a row
@@ -305,7 +305,7 @@ func (h *history) health(now time.Time) string {
 }
 
 // probeClient follows no redirect: a 3xx answer is good anyway, and following one would let a hostile app send
-// the agent, which runs as root on the host's network, to any address. Each check opens a new connection.
+// the deployer, which runs as root on the host's network, to any address. Each check opens a new connection.
 var probeClient = &http.Client{
 	Transport:     &http.Transport{DisableKeepAlives: true}, // and no proxy from the environment
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

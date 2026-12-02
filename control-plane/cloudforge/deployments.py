@@ -1,7 +1,7 @@
-"""Deployments, the M1 part: a succeeded build replaces its environment's app, and agent reports move it on.
+"""Deployments, the M1 part: a succeeded build replaces its environment's app, and deployer reports move it on.
 
 The control plane owns the state (ADR-0005). It writes what each node should run, the node's desired state, and
-the node's agent makes Docker and Nginx match, then reports what it sees. Each change to a node's desired state adds
+the node's deployer makes Docker and Nginx match, then reports what it sees. Each change to a node's desired state adds
 1 to the node's generation, so that a report can say which version it answers.
 
 M1 takes ADR-0005's shortcut, stop old then start new: a new deployment stops its environment's live one at once,
@@ -76,7 +76,7 @@ class DesiredState:
 
 
 class Observation(BaseModel):
-    """One deployment's container, as the agent sees it."""
+    """One deployment's container, as the deployer sees it."""
 
     id: int
     health: Literal["starting", "healthy", "unhealthy", "exited"]
@@ -86,10 +86,10 @@ class Observation(BaseModel):
 class ObservedState(BaseModel):
     """Body of POST /v1/nodes/me/observed: facts, not decisions (state-machines.md rule 1)."""
 
-    generation: int = Field(ge=0)  # the newest desired generation the agent has put in place
+    generation: int = Field(ge=0)  # the newest desired generation the deployer has put in place
     deployments: list[Observation]
     routed_deployment_ids: list[int]  # unused until M2's grace period needs it (docs/stubs.md)
-    proxy_error: str | None  # unused until the dashboard shows it (M6); the agent logs it too
+    proxy_error: str | None  # unused until the dashboard shows it (M6); the deployer logs it too
 
 
 @dataclass
@@ -104,12 +104,12 @@ async def deploy(conn: AsyncConnection, build_id: int) -> None:
     """D1, inside the caller's transaction: deploy a build that has just succeeded.
 
     Stop old, start new (the M1 shortcut): the environment's live deployment stops at once (D4, then D5 with no
-    grace period), an older pending one is cancelled (D6), and the new one stays pending until the agent reports its
+    grace period), an older pending one is cancelled (D6), and the new one stays pending until the deployer reports its
     health (D2 or D3). Nothing deploys for a development environment, for an untrusted build (ADR-0013), or before
     a node has registered.
     """
     # The environment's node and network are chosen at its first deployment, and kept.
-    # ponytail: the node is the one whose agent polled last, fine with one node; placement arrives in M9.
+    # ponytail: the node is the one whose deployer polled last, fine with one node; placement arrives in M9.
     # ponytail: the /27 is numbered by the environment's id, so a /16 holds 2047 environments; an allocator that
     # reuses the subnets of archived environments arrives with previews (M7).
     target = await fetch_one(
@@ -129,7 +129,7 @@ async def deploy(conn: AsyncConnection, build_id: int) -> None:
     if target is None or target.node_id is None:
         return
     params = asdict(target) | {"build_id": build_id}
-    # The node's row lock first: a report of its agent (record_report) waits until this commits, or the other way
+    # The node's row lock first: a report of its deployer (record_report) waits until this commits, or the other way
     # round, so the two never decide about the same deployments at once.
     await conn.execute("UPDATE node SET desired_generation = desired_generation + 1 WHERE id = %(node_id)s", params)
     await conn.execute(
@@ -202,7 +202,7 @@ async def desired_state(conn: AsyncConnection, node_id: int) -> DesiredState:
 
 
 async def record_report(conn: AsyncConnection, node_id: int, report: ObservedState) -> None:
-    """D2 and D3: what an agent's report decides for its node's pending deployments.
+    """D2 and D3: what a deployer's report decides for its node's pending deployments.
 
     A pending deployment reported healthy goes live (D2), but only from a report for the current generation: an
     older report may describe containers that no longer match the desired state. One reported unhealthy or exited

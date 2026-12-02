@@ -13,7 +13,7 @@ It is built one milestone at a time. The contract is `docs/spec.md`.
 
 Needs Linux, Docker with Compose, GNU make, Go 1.26, `curl` and `htpasswd`. Details: `docs/operations/local-setup.md`.
 
-- `make up`: build and start the stack, with this machine's runner and agent. Then open `http://cloudforge-console.localhost:8080/healthz`.
+- `make up`: build and start the stack, with this machine's runner and deployer. Then open `http://cloudforge-console.localhost:8080/healthz`.
   Each deployed app answers at `http://<slug>.cloudforge.localhost:8080`. Gitea, the local Git host, is at `http://127.0.0.1:3000`.
 - `make test`: Go, Python, and the BuildKit test.
 - `make down`: stop the stack. Its data stays in Docker volumes.

@@ -65,7 +65,7 @@ Option 2, with the KEK in a local file. If the KEK later moves to Vault Transit 
 
   The dashboard never shows a value again after it is saved.
 - **Backups**: database backups and KEK copies are stored apart. One without the other is useless. Losing every KEK copy loses every secret.
-- **Hashed, not encrypted**: credentials the platform only verifies are stored as hashes. That covers runner and agent credentials, job tokens and registration tokens: SHA-256 of 32 random bytes. A fast hash is enough because the input can't be guessed. Passwords get a slow hash (M4).
+- **Hashed, not encrypted**: credentials the platform only verifies are stored as hashes. That covers runner and deployer credentials, job tokens and registration tokens: SHA-256 of 32 random bytes. A fast hash is enough because the input can't be guessed. Passwords get a slow hash (M4).
 
 ## Rotation
 
@@ -88,7 +88,7 @@ Each variable has a `scope` (an environment kind, or `all`) and a `phase` (`buil
 - **Runner scope**: every runner belongs to one organization and one pool (`trusted` or `untrusted`), and claims only that organization's jobs. This keeps spec 16 ("a compromised runner must not read other projects' secrets") true across organizations.
   - Shared runners (no organization) were dropped in part 3: a shared build cache lets one tenant poison another's (ADR-0009).
   - Untrusted builds (fork PRs) run only on the `untrusted` pool and get no variables (ADR-0013).
-- **Runtime phase**: a node's desired state carries runtime variables only for deployments placed on that node, and only the agent credential can fetch it. The agent passes them as container env vars.
+- **Runtime phase**: a node's desired state carries runtime variables only for deployments placed on that node, and only the deployer credential can fetch it. The deployer passes them as container env vars.
 - **Previews**: preview-scope and all-scope variables only, never production-scope (spec 12).
 - **Fork PRs**: `trusted = false`, so no user secrets in the build or the preview (spec 8). A maintainer's approval of a SHA does not unlock preview-scope variables either (ADR-0013).
 - **Clone access**:
@@ -111,7 +111,7 @@ Each variable has a `scope` (an environment kind, or `all`) and a `phase` (`buil
 | Compromised | Can read | Bound |
 |---|---|---|
 | A runner (for example after a container escape on its node) | build-phase secrets of the jobs it claims from then on | It never gets runtime secrets. Runner scope limits it to its own organization's jobs and pool. Revoking it (R4) ends access. Within that organization it can still collect other projects' build secrets over time; project-scoped runners would close that and are not planned. |
-| An agent or node | runtime secrets of the deployments on its node, and anything else in Docker there | Docker access is root on that node anyway. |
+| A deployer or node | runtime secrets of the deployments on its node, and anything else in Docker there | Docker access is root on that node anyway. |
 | The API or Worker process | all secrets, because it holds the KEK | It never runs repository code (spec 5.1) and keeps few dependencies. |
 | A database dump on its own | nothing in plaintext | The KEK lives elsewhere. |
 

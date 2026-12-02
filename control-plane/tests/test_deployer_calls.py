@@ -1,4 +1,4 @@
-"""Calls an agent makes with its node credential, and the deployments they move (cloudforge/deployments.py).
+"""Calls a deployer makes with its node credential, and the deployments they move (cloudforge/deployments.py).
 
 Each test starts from an empty database, so the first environment and deployment both have id 1.
 """
@@ -29,7 +29,7 @@ def deployed(client):
 
 
 def report(client, node, generation, health, detail=None, deployment_id=1):
-    """The agent of `node` reports a deployment's health, as seen at this generation of its desired state."""
+    """The deployer of `node` reports a deployment's health, as seen at this generation of its desired state."""
     body = {
         "generation": generation,
         "deployments": [{"id": deployment_id, "health": health, "detail": detail}],
@@ -120,7 +120,7 @@ def test_a_failed_health_check_fails_the_deployment(client, owner):
 def test_reports_for_an_older_generation_or_another_node_change_nothing(client, owner):
     node, _ = deployed(client)
 
-    report(client, node, 0, "healthy")  # the agent hadn't seen generation 1 yet
+    report(client, node, 0, "healthy")  # the deployer hadn't seen generation 1 yet
     report(client, register_node(client, "n2"), 1, "unhealthy")  # deployment 1 isn't on n2
 
     assert states(owner) == [(1, "pending", None)]

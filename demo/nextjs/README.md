@@ -5,9 +5,9 @@ A one-page Next.js app that CloudForge M1 can build and run. It shows which cont
 ## How CloudForge runs it
 
 1. The runner's buildkitd builds `Dockerfile`: `npm ci`, then `npm run build` (`next build`).
-2. The agent runs the image's `CMD`, `node server.js`, with `PORT=8080`. `npm run dev` never runs on CloudForge:
+2. The deployer runs the image's `CMD`, `node server.js`, with `PORT=8080`. `npm run dev` never runs on CloudForge:
    it is the development server, for your own machine.
-3. The agent checks `GET /` every 2 s; 3 answers below 400 in a row make the app live, at
+3. The deployer checks `GET /` every 2 s; 3 answers below 400 in a row make the app live, at
    `http://<project slug>.cloudforge.localhost:8080`.
 
 ## What it needs from the platform's M1 rules

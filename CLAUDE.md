@@ -43,6 +43,7 @@ The user's goal: understand the architecture, know why each important piece exis
 - **Config and SQL:** a comment on each setting that isn't obvious. Applied migrations are checksummed: comment a migration before it is applied, never after.
 - **Comments say why, not what.** Documentation changes never change behavior. Prove it: Python syntax trees without docstrings, and Go token streams without comments, stay identical.
 - **Names:** the domain words of `docs/architecture/data-model.md` (build, job, attempt, claim, lease, environment). Python snake_case; Go MixedCaps, capitalized when exported; SQL table names singular.
+  - **Plain names first** (user, 2026-12-02: "We are learning here so keep the names as understandable and easy as possible!"): a program or component is named for what it does, in plain English: the runner builds, the deployer deploys. A word that collides with something better known is out, even when the industry uses it ("agent" now means AI agents). Industry terms stay for concepts (lease, claim, generation), each defined in one plain sentence where it first appears. Propose a new name before using it.
 
 ## Layout
 
@@ -51,13 +52,13 @@ The user's goal: understand the architecture, know why each important piece exis
 - `docs/codebase-map.md`: the code as built: flows, file guide, data, concepts, debugging. `README.md`: where a person starts.
 - `docs/research/`: gate research with evidence.
 - `docs/architecture/`: overview (diagrams, components, protocol), data model (ER), state machines, failure scenarios and targets.
-  - `schema-check.sql`: checks that the rules of `control-plane/migrations/0001_initial.sql` (the full DDL) hold.
+  - `schema-check.sql`: checks that the rules of `control-plane/migrations/` (0001 is the full DDL) hold.
 - `docs/adr/`: one file per decision, `NNNN-title.md` (Status, Context, Evidence, Options, Decision, Why, Consequences).
-- `contracts/v1.yaml`: OpenAPI 3.1 for the node API `/v1` (runner and agent).
+- `contracts/v1.yaml`: OpenAPI 3.1 for the node API `/v1` (runner and deployer).
 - `docs/labs/`: one internals lab per milestone. I run it and show you the output.
 - `docs/learning-log.md`: one entry per milestone: what the lab showed, the explain-back result, a real-world note.
 - `docs/operations/local-setup.md`: repository layout, Compose services and networks, secrets, make targets.
-- `cfnode/`: the Go binary for runner and agent (`cmd/cfnode`: the program, `cfnode runner`, `cfnode agent` and `cfnode register`; `internal/api`: the node API's types and HTTP client; `internal/runner`: the claim loop, the executor and the log upload; `internal/build`: checkout, BuildKit build and push; `internal/agent`: the agent's rounds and health checks; `internal/docker`: its Docker client). `Dockerfile`: the runner's image.
+- `cfnode/`: the Go binary for runner and deployer (`cmd/cfnode`: the program, `cfnode runner`, `cfnode deployer` and `cfnode register`; `internal/api`: the node API's types and HTTP client; `internal/runner`: the claim loop, the executor and the log upload; `internal/build`: checkout, BuildKit build and push; `internal/deployer`: the deployer's rounds and health checks; `internal/docker`: its Docker client). `Dockerfile`: the runner's image.
 - `docs/you-build-it/`: one task sheet per YOU BUILD IT piece: the rules, the Go or SQL needed, how the tests work.
 - `control-plane/`: the Python API (`cloudforge/`), SQL migrations (`migrations/`), seed data (`seeds/`) and tests (`tests/`).
 - `infrastructure/`: PostgreSQL init SQL, Nginx config (`console.conf`, and `apps.conf` for the apps). `docker-compose.yml` and `Makefile`: the local stack.
@@ -74,8 +75,8 @@ Ubuntu 22.04, kernel 6.8, cgroup v2, rootful Docker 29.9 (overlay2 on ext4), bui
 
 ## Commands
 
-- Local stack: `make up` (builds `cfnode`, starts the api, registers the runner and the agent once, starts the rest; then `http://cloudforge-console.localhost:8080/healthz`, each deployed app at `http://<slug>.cloudforge.localhost:8080`, and Gitea at `http://127.0.0.1:3000`), `make test` (Python, Go, then the BuildKit test beside buildkitd with no network; buildkitd needs the internet for its first `busybox` pull), `make down`.
-- Go only: `make test-go` (host Go 1.26: gofmt, vet, tests with `-race`), `make cfnode` (builds `cfnode/bin/cfnode`). Logs: `docker compose logs runner`, `docker compose logs agent`.
+- Local stack: `make up` (builds `cfnode`, starts the api, registers the runner and the deployer once, starts the rest; then `http://cloudforge-console.localhost:8080/healthz`, each deployed app at `http://<slug>.cloudforge.localhost:8080`, and Gitea at `http://127.0.0.1:3000`), `make test` (Python, Go, then the BuildKit test beside buildkitd with no network; buildkitd needs the internet for its first `busybox` pull), `make down`.
+- Go only: `make test-go` (host Go 1.26: gofmt, vet, tests with `-race`), `make cfnode` (builds `cfnode/bin/cfnode`). Logs: `docker compose logs runner`, `docker compose logs deployer`.
 - Postman collection against the running stack (it creates rows):
   `docker run --rm --network host -v "$PWD/postman:/etc/newman:ro" postman/newman:6.1.3-alpine run cloudforge.postman_collection.json --color off`
 - Schema check (throwaway PostgreSQL 18, no network, removed afterwards), from `docs/architecture/`:
@@ -84,7 +85,7 @@ Ubuntu 22.04, kernel 6.8, cgroup v2, rootful Docker 29.9 (overlay2 on ext4), bui
   docker run -d --rm --name cf-schema-check --network none -e POSTGRES_PASSWORD=unused postgres:18.6
   # wait until `docker logs cf-schema-check` shows "PostgreSQL init process complete" and pg_isready succeeds
   docker exec -i cf-schema-check psql -U postgres -v ON_ERROR_STOP=1 -q -c "CREATE ROLE cloudforge_app LOGIN"
-  docker exec -i cf-schema-check psql -U postgres -v ON_ERROR_STOP=1 -q -1 -f - < ../../control-plane/migrations/0001_initial.sql
+  for f in ../../control-plane/migrations/*.sql; do docker exec -i cf-schema-check psql -U postgres -v ON_ERROR_STOP=1 -q -1 -f - < "$f" || break; done
   docker exec -i cf-schema-check psql -U cloudforge_app -d postgres -v ON_ERROR_STOP=1 -f - < schema-check.sql
   docker stop cf-schema-check
   ```

@@ -20,7 +20,7 @@ x-control-plane: &control-plane
   networks: [cf-control]
 
 # Start order, through depends_on: postgres healthy, then migrate exits 0, then api healthy, then nginx and runner.
-# The runner and the agent need their credentials first: `make up` starts the api, registers them, then the rest.
+# The runner and the deployer need their credentials first: `make up` starts the api, registers them, then the rest.
 # Services with `profiles: [test]` start only through `make test`.
 services:
   postgres:
@@ -64,8 +64,8 @@ services:
     volumes:
       - ./infrastructure/nginx/console.conf:/etc/nginx/conf.d/default.conf:ro
       - ./infrastructure/nginx/apps.conf:/etc/nginx/conf.d/apps.conf:ro
-      - nginx-routes:/etc/nginx/routes:ro  # the agent writes the routes
-    networks: [cf-edge]  # and each cf-env-<id>: the agent connects it (ADR-0010)
+      - nginx-routes:/etc/nginx/routes:ro  # the deployer writes the routes
+    networks: [cf-edge]  # and each cf-env-<id>: the deployer connects it (ADR-0010)
     depends_on:
       api: {condition: service_healthy}
 
@@ -112,12 +112,12 @@ services:
       api: {condition: service_healthy}
       buildkitd: {condition: service_healthy}
 
-  agent:  # runs this machine's apps and routes their host names (ADR-0005, ADR-0010)
+  deployer:  # runs this machine's apps and routes their host names (ADR-0005, ADR-0010)
     image: cloudforge-cfnode
     pull_policy: never  # the runner's image: only the runner builds it
-    command: [agent]
+    command: [deployer]
     # Whoever opens the Docker socket can do what root can on this machine (threat model, residual risk 5). The
-    # agent, uid 61000, opens it as a member of the socket's group. That group's id differs between machines:
+    # deployer, uid 61000, opens it as a member of the socket's group. That group's id differs between machines:
     # `make init` writes it into .env, which Compose reads.
     group_add: ["${CF_DOCKER_GID:?run make init, which writes the group id of /var/run/docker.sock into .env}"]
     cap_drop: [ALL]
@@ -128,7 +128,7 @@ services:
       CF_API_URL: http://cloudforge-console.localhost:${CF_HTTP_PORT:-8080}
       CF_REGISTRY: *pull-registry
       CF_NGINX: cloudforge-nginx-1
-    secrets: [agent_credential, registry_agent]
+    secrets: [deployer_credential, registry_deployer]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - nginx-routes:/routes  # owned by uid 61000, like the image's /routes (cfnode/Dockerfile)
@@ -186,7 +186,7 @@ volumes:
   registry: {}
   gitea-data: {}
   gitea-config: {}  # its settings file, with the keys that Gitea generates on its first start
-  nginx-routes: {}  # the agent's routes file, which Nginx includes
+  nginx-routes: {}  # the deployer's routes file, which Nginx includes
 
 secrets:
   pg_superuser_password: {file: secrets/pg_superuser_password}
@@ -194,6 +194,6 @@ secrets:
   pg_app_password: {file: secrets/pg_app_password}
   registry_htpasswd: {file: secrets/registry_htpasswd}
   registry_runner: {file: secrets/registry_runner}
-  registry_agent: {file: secrets/registry_agent}
+  registry_deployer: {file: secrets/registry_deployer}
   runner_credential: {file: secrets/runner_credential}  # written by `make register`
-  agent_credential: {file: secrets/agent_credential}  # written by `make register`
+  deployer_credential: {file: secrets/deployer_credential}  # written by `make register`

@@ -58,7 +58,7 @@ Date: 2026-11-05. Status: awaiting approval.
 - `[SOURCE]` `_scheduler(host)` runs one loop turn: process kill and wake-up requests, process host messages, ingest logs, check OOM kills, call `_schedule()` for each testing or running build, update global states, garbage-collect running builds, regenerate nginx (`runbot.py:46-79`).
 - `[SOURCE]` `_schedule()` (`build.py:1075-1190`): pending → initialize; testing → check the container. If RUNNING past `min(step cpu_limit, runbot_timeout)` → kill. If UNKNOWN or GHOST for over 60 s → treat as a failed start. When a step has ended → compute results, start the next step, or stop early on failure (`break_after_if_ko`).
 - `[SOURCE]` Step state lives outside the builder process. The container entrypoint writes `signals/start-<name>` and `signals/end-<name>` files into the bind-mounted build directory. `docker_state()` combines these files with `docker inspect` into `VOID / UNKNOWN / RUNNING / GHOST / END` (`runbot/container.py:270-285, 387-415`).
-- `[INFERRED]` A builder restart is safe because each loop rebuilds its view from the database, the files and Docker. This is the same idea as our deploy agent's reconcile loop.
+- `[INFERRED]` A builder restart is safe because each loop rebuilds its view from the database, the files and Docker. This is the same idea as our deployer's reconcile loop.
 - `[SOURCE]` Container flags in `_docker_run`: `network_mode='none'` unless the trigger enables network, non-root `user`, `mem_limit`, CPU quota, `RLIMIT_CPU` ulimit = step CPU seconds, core dumps disabled, `init=True`, `auto_remove`, ports published on `127.0.0.1` only (`container.py:320-347`). Not set there: capability drop, pids limit, read-only root filesystem.
 
 ### 1.6 Cancellation and superseded builds
