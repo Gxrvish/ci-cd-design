@@ -107,7 +107,7 @@
   - Go module `cloudforge/cfnode`. The interface is `Loop(ctx, Config, Claimer, Executor)`. The stub returns `errors.ErrUnsupported`, so the tests skip.
   - 6 acceptance tests on `testing/synctest` (fake clock). My private version passes; 5 broken versions each fail the test of the rule they break.
   - Go tests run on the host's Go 1.26 (`make test-go`), not in an image.
-- 2026-11-06: no `Co-Authored-By` lines for Claude in commits (your rule). The first 8 commits still have one.
+- 2026-11-06: no `Co-Authored-By` lines for Claude in commits (your rule). The first 8 commits had one until 2026-12-03, when you asked: a history rewrite removed them. Every commit id changed; files, authors and dates did not.
 - 2026-11-06: the claim is one transaction, from the credential check to the commit, with the runner's row locked (`FOR NO KEY UPDATE`).
 - 2026-11-06: claim loop, YOU BUILD IT: you chose SHOW ME plus a walkthrough (you are new to Go). It is in `loop.go`, and the walkthrough is in its task sheet. Your first Go to write is M6's deployer loop, taught step by step.
 - 2026-11-07: M1 slice 3b (build engine, `cfnode/internal/build`):
