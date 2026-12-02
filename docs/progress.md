@@ -150,7 +150,9 @@
   - 42: npm 10.9.9 (Node 22) crashes while resolving the tree ("reading 'edgesOut'"); npm 11 (Node 24) resolves it;
   - 43: the unused `rehype-shiki` pulls `vscode-textmate` from a GitHub URL (needs git) and the native addon `oniguruma` 7.2.3 (needs Python and a compiler). Removed from the copy;
   - 44: `next build`'s type check: the `@ts-expect-error` at `src/app/accordion/Accordion.tsx:2` has nothing left to suppress with today's package versions;
-  - with no lock file, every build resolves the `^` ranges again (42 and 44 `[INFERRED]`). Paused for your choice: a lock file on GitHub, or more patches to the copy.
+  - with no lock file, every build resolves the `^` ranges again (42 and 44 `[INFERRED]`);
+  - you chose a lock file: your GitHub commit `8457bdf` adds `package-lock.json` (your `.gitignore` had excluded it), drops `rehype-shiki` and the stale `@ts-expect-error` lines. Merged into the copy, with the Dockerfile switched to `npm ci`;
+  - `[RAN]` build 45 succeeded in 251 s (`npm ci` 20 s; `next build`, `npm prune` and the cache removal 194 s, most of it the prune); the app answered 200 at `http://machine-coding.cloudforge.localhost:8080` 272 s after the request. Its pages answer 200 and an unknown one 404; it runs as 1000:1000 with a read-only root, 92 MiB of 512 MiB. Image: 783 MB, because it keeps the whole `node_modules` (no standalone output).
 - 2026-11-25: M1 slice 4c, Nginx routes and the agent in Compose:
   - the agent writes only the map's lines (`<hostname> cf-d<id>:<port>;`) into a volume; the rest of the configuration is `infrastructure/nginx/apps.conf`, in the repository. A hostname with characters other than `a-z0-9.-` is left out, so it can't end a map line;
   - `nginx -t` runs inside Nginx through Docker's exec API, and a reload is a SIGHUP; a failed test puts the old file back. Nginx joins each `cf-env-<id>` network, and leaves it before the network goes;
